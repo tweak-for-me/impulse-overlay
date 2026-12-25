@@ -1,4 +1,5 @@
-//! Compiles the shaders, so that no game loads a compiler for us: `quad.hlsl` for Direct3D, `quad.wgsl` for Vulkan.
+//! Compiles the shaders, so that no game loads a compiler for us: `quad.hlsl` for Direct3D, `quad.wgsl` for Vulkan. Puts the version
+//! info in: antiviruses distrust a library that says nothing of itself.
 #![allow(clippy::expect_used, reason = "a build that fails says why")]
 
 use std::{env, fs, path::Path};
@@ -13,6 +14,19 @@ fn main() {
     let out = Path::new(&out);
     direct3d(out);
     vulkan(out);
+    version();
+}
+
+fn version() {
+    println!("cargo:rerun-if-changed=src/version.rc");
+    let number = [env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"), env!("CARGO_PKG_VERSION_PATCH")];
+    let suffix = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") { "32" } else { "" };
+    let macros = [
+        format!("VERSION={},0", number.join(",")),
+        format!("VERSION_TEXT=\"{}\"", env!("CARGO_PKG_VERSION")),
+        format!("NAME=\"impulse_overlay{suffix}.dll\""),
+    ];
+    embed_resource::compile_for_cdylib("src/version.rc", macros).manifest_required().expect("version.rc");
 }
 
 fn shader(name: &str) -> Vec<u8> {
