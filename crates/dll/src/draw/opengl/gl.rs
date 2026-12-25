@@ -4,7 +4,10 @@
 use std::{
     ffi::{CStr, c_char, c_void},
     mem::transmute,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use windows::{
@@ -49,6 +52,7 @@ functions! {
     "opengl32.dll" wglCreateContext(HDC) -> HGLRC;
     "opengl32.dll" wglDeleteContext(HGLRC) -> BOOL;
     "opengl32.dll" wglMakeCurrent(HDC, HGLRC) -> BOOL;
+    "opengl32.dll" wglShareLists(HGLRC, HGLRC) -> BOOL;
     "opengl32.dll" wglGetCurrentContext() -> HGLRC;
     "opengl32.dll" wglGetCurrentDC() -> HDC;
     "opengl32.dll" wglGetProcAddress(*const c_char) -> *const c_void;
@@ -58,6 +62,10 @@ functions! {
     "opengl32.dll" glViewport(i32, i32, i32, i32);
     "opengl32.dll" glPixelStorei(u32, i32);
     "opengl32.dll" glEnable(u32);
+    "opengl32.dll" glDisable(u32);
+    "opengl32.dll" glIsEnabled(u32) -> u8;
+    "opengl32.dll" glReadBuffer(u32);
+    "opengl32.dll" glDrawBuffer(u32);
     "opengl32.dll" glBlendFunc(u32, u32);
     "opengl32.dll" glColor4f(f32, f32, f32, f32);
     "opengl32.dll" glGenTextures(i32, *mut u32);
@@ -101,10 +109,16 @@ impl Gl {
             GL_LINEAR, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T,
         };
         const GL_CLAMP_TO_EDGE: i32 = 0x812F;
+        /// Under Wine the game knows ours by the same numbers, and an old one takes its own without asking: far from those.
+        static NEXT: AtomicU32 = AtomicU32::new(0x4900_0000);
         let mut id = 0;
-        // SAFETY: our context is current.
+        // SAFETY: our context is current. A compatibility one takes any number.
         unsafe {
-            (self.glGenTextures)(1, &mut id);
+            if wine() {
+                id = NEXT.fetch_add(1, Ordering::Relaxed);
+            } else {
+                (self.glGenTextures)(1, &mut id);
+            }
             (self.glBindTexture)(GL_TEXTURE_2D, id);
             for (name, value) in [
                 (GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32),

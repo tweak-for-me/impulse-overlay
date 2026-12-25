@@ -1,9 +1,12 @@
-//! A compatibility context of our own on the game's window. It shares nothing with the game's: its state is ours, and so the game's
-//! is never touched. Both draw into the same back buffer, because that belongs to the window.
+//! A compatibility context of our own on the game's window: its state is ours, and so the game's is never touched. Both draw into the same
+//! back buffer, because that belongs to the window. Not under Wine: see `back`.
 
 use std::ffi::CStr;
 
-use super::interop::Interop;
+use super::{
+    back::{Back, Way},
+    interop::Interop,
+};
 use protocol::{Picture, pixels::Rect};
 use windows::Win32::Graphics::OpenGL::{GL_QUADS, GL_UNPACK_ROW_LENGTH};
 
@@ -25,6 +28,7 @@ use crate::{
         scene::{LAYERS, Scene, UI},
     },
     error::{Error, Result},
+    process::library::wine,
 };
 
 /// BGRA, clamping to the edge and pictures of any size are all in the core of it.
@@ -38,6 +42,8 @@ pub struct Renderer {
     largest: i32,
     pixels: Pixels,
     interop: Option<Box<Interop>>,
+    /// Under Wine, with the game's context it was made for.
+    back: Option<Box<(HGLRC, Back)>>,
     layers: [Option<Texture>; LAYERS],
     pub publication: Option<protocol::Publication>,
 }
@@ -60,6 +66,11 @@ impl Renderer {
         if context.is_invalid() {
             return Err(Error::from_thread());
         }
+        // SAFETY: both contexts are live, ours still without anything of its own.
+        let shared = unsafe {
+            let game = (gl.wglGetCurrentContext)();
+            (wine() && (gl.wglShareLists)(game, context).as_bool()).then_some(game)
+        };
         let mut renderer = Self {
             gl,
             context,
@@ -68,20 +79,40 @@ impl Renderer {
             largest: 0,
             pixels: Pixels::default(),
             interop: None,
+            back: None,
             layers: Default::default(),
             publication: None,
         };
-        renderer.largest = renderer.probe(image)?;
+        renderer.largest = renderer.probe(image, shared)?;
         Ok(renderer)
     }
 
     /// The context belongs to a pixel format of a window: no DC is kept.
     pub fn serves(&self, image: &Image) -> bool {
-        self.window == image.frame.window && self.format == image.format
+        // SAFETY: a plain query. A new context of the game's knows nothing of what we shared with the last.
+        let game = |context| context == unsafe { (self.gl.wglGetCurrentContext)() };
+        self.window == image.frame.window && self.format == image.format && self.back.as_ref().is_none_or(|back| game(back.0))
     }
 
     /// False when nothing was drawn.
     pub fn draw(&mut self, image: &Image, scene: &Scene, block: &protocol::Block) -> Result<bool> {
+        let size = (image.frame.width as i32, image.frame.height as i32);
+        if scene.batches.is_empty() || self.back.is_none() {
+            return self.paint(image, scene, block);
+        }
+        let (gl, context) = (self.gl, self.context);
+        if let Some((_, back)) = self.back.as_deref_mut().filter(|(_, back)| !back.fits(size)) {
+            let _bound = gl.bind(image.dc, context)?;
+            back.target(gl, size);
+        }
+        let copy = |renderer: &Self, way| renderer.back.iter().for_each(|back| back.1.copy(gl, way));
+        copy(self, Way::ToUs);
+        let drawn = self.paint(image, scene, block);
+        copy(self, Way::ToTheGame);
+        drawn
+    }
+
+    fn paint(&mut self, image: &Image, scene: &Scene, block: &protocol::Block) -> Result<bool> {
         if scene.batches.is_empty() && !self.interop.as_ref().is_some_and(|interop| interop.pending()) {
             return Ok(false);
         }
@@ -94,6 +125,9 @@ impl Renderer {
             return Ok(false);
         }
         let (width, height) = (image.frame.width as i32, image.frame.height as i32);
+        if let Some((_, back)) = self.back.as_deref_mut() {
+            back.target(gl, (width, height));
+        }
         // SAFETY: our context is current.
         unsafe { (gl.glViewport)(0, 0, width, height) };
         self.publication = None;
@@ -151,7 +185,7 @@ impl Renderer {
         self.interop.as_ref().map_or(0, |interop| interop.adapter)
     }
 
-    fn probe(&mut self, image: &Image) -> Result<i32> {
+    fn probe(&mut self, image: &Image, shared: Option<HGLRC>) -> Result<i32> {
         let gl = self.gl;
         let _bound = gl.bind(image.dc, self.context)?;
         let mut largest = 0;
@@ -172,6 +206,7 @@ impl Renderer {
             (gl.glBlendFunc)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.glColor4f)(1., 1., 1., 1.);
         }
+        self.back = shared.and_then(|game| Some(Box::new((game, Back::new(gl)?))));
         gl.check()?;
         self.interop = Interop::probe(gl).map(Box::new);
         Ok(largest)
@@ -180,6 +215,9 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        if let Some((_, back)) = self.back.as_deref() {
+            back.leave(self.layers.iter().flatten().map(|texture| texture.id));
+        }
         // SAFETY: it is never current but while a draw runs. What it holds goes with it.
         let _ = unsafe { (self.gl.wglDeleteContext)(self.context) };
     }

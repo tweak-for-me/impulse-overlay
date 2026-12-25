@@ -1,6 +1,7 @@
 //! OpenGL: a context of our own draws into the back buffer of the game's window just before the swap, and the game's context is current
 //! again when we are done.
 
+mod back;
 pub mod gl;
 mod interop;
 mod renderer;
