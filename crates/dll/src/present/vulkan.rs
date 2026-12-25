@@ -202,11 +202,11 @@ unsafe extern "system" fn acquire<const D: usize>(
     index: *mut u32,
 ) -> vk::Result {
     let Some(original) = HOOKS[D].acquire.get() else { return vk::Result::ERROR_DEVICE_LOST };
-    if overlay::connected() && chains::ask_again(chain) {
-        return vk::Result::ERROR_OUT_OF_DATE_KHR;
-    }
     // SAFETY: the game's own arguments.
-    unsafe { original(device, chain, timeout, semaphore, fence, index) }
+    let result = unsafe { original(device, chain, timeout, semaphore, fence, index) };
+    // After the driver's own answer: the game may have sent work that waits for the semaphore, and waits for it before it makes another.
+    let got = matches!(result, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR);
+    if got && overlay::connected() && chains::ask_again(chain) { vk::Result::ERROR_OUT_OF_DATE_KHR } else { result }
 }
 
 unsafe extern "system" fn acquire2<const D: usize>(
@@ -217,10 +217,9 @@ unsafe extern "system" fn acquire2<const D: usize>(
     let Some(original) = HOOKS[D].acquire2.get() else { return vk::Result::ERROR_DEVICE_LOST };
     // SAFETY: the game's own arguments.
     unsafe {
-        if overlay::connected() && chains::ask_again((*info).swapchain) {
-            return vk::Result::ERROR_OUT_OF_DATE_KHR;
-        }
-        original(device, info, index)
+        let result = original(device, info, index);
+        let got = matches!(result, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR);
+        if got && overlay::connected() && chains::ask_again((*info).swapchain) { vk::Result::ERROR_OUT_OF_DATE_KHR } else { result }
     }
 }
 
