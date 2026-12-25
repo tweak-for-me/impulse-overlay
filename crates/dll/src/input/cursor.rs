@@ -11,10 +11,13 @@ use windows::{
             GetWindowThreadProcessId, HCURSOR, IDC_ARROW, LoadCursorW,
         },
     },
-    core::{BOOL, PCWSTR, Result},
+    core::{BOOL, PCWSTR},
 };
 
-use crate::process::{detour::detour, memory};
+use crate::{
+    error::Result,
+    process::{detour::detour, memory},
+};
 
 type Shape = unsafe extern "system" fn() -> HCURSOR;
 type Info = unsafe extern "system" fn(*mut CURSORINFO) -> BOOL;

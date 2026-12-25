@@ -13,10 +13,10 @@ use std::{
 };
 
 use protocol::{Api, Block, Status};
-use windows::core::Result;
 
 use crate::{
     draw::{Frame, Home, Renderer, Scene, Source, Target},
+    error::Result,
     input,
     link::{Attach, Link},
 };

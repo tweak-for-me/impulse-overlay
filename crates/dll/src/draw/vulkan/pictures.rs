@@ -1,14 +1,14 @@
-//! The host's textures in the game's device: the same memory, taken by name. The game need not have asked for an extension: its
+//! The host's textures in the game's device: the same memory, taken by name or handle. The game need not have asked for an extension: its
 //! driver takes them anyway.
 
 use std::sync::Arc;
 
 use ash::{Device, vk};
-use windows::core::Result;
 
 use super::pipeline::COLOUR;
 use crate::{
     draw::scene::{Batch, texture_names},
+    error::Result,
     process::driver::{Driver, error},
 };
 
@@ -25,6 +25,15 @@ struct Picture {
     view: vk::ImageView,
 }
 
+/// A Linux driver finds the pixels only in an image made as DXVK made its own.
+const DXVK_FORMATS: [vk::Format; 2] = [vk::Format::B8G8R8A8_UNORM, vk::Format::B8G8R8A8_SRGB];
+const DXVK_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
+    vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
+        | vk::ImageUsageFlags::TRANSFER_DST.as_raw()
+        | vk::ImageUsageFlags::SAMPLED.as_raw()
+        | vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw(),
+);
+
 fn handle_type(batch: &Batch, d3d12: Option<vk::Extent3D>) -> Result<vk::ExternalMemoryHandleTypeFlags> {
     if !protocol::Picture::is_d3d12(batch.surface) {
         return Ok(vk::ExternalMemoryHandleTypeFlags::D3D11_TEXTURE);
@@ -36,15 +45,23 @@ fn handle_type(batch: &Batch, d3d12: Option<vk::Extent3D>) -> Result<vk::Externa
 }
 
 impl Pictures {
-    pub fn open(device: &Arc<Device>, driver: &Driver, batch: &Batch) -> Result<Self> {
-        let kind = handle_type(batch, driver.gpu.d3d12)?;
+    /// `handles`: 0 for a texture to open by its name.
+    pub fn open(device: &Arc<Device>, driver: &Driver, batch: &Batch, handles: impl Iterator<Item = u64>) -> Result<Self> {
+        let named = handle_type(batch, driver.gpu.d3d12)?;
         // Whatever fails, what was made goes with it.
         let mut made = Self { device: device.clone(), pictures: Vec::new() };
-        for name in texture_names(batch) {
+        for (name, handle) in texture_names(batch).zip(handles) {
             made.pictures.push(Picture::default());
             let Some(picture) = made.pictures.last_mut() else { break };
-            let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(kind);
-            let desc = vk::ImageCreateInfo::default()
+            let from = vk::ImportMemoryWin32HandleInfoKHR::default();
+            let mut from = if handle == 0 {
+                from.handle_type(named).name(name.as_ptr())
+            } else {
+                from.handle_type(vk::ExternalMemoryHandleTypeFlags::D3D11_TEXTURE_KMT).handle(handle as _)
+            };
+            let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(from.handle_type);
+            let mut formats = vk::ImageFormatListCreateInfo::default().view_formats(&DXVK_FORMATS);
+            let mut desc = vk::ImageCreateInfo::default()
                 .push_next(&mut external)
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(vk::Format::B8G8R8A8_UNORM)
@@ -53,16 +70,18 @@ impl Pictures {
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .usage(vk::ImageUsageFlags::SAMPLED);
+            if handle != 0 {
+                desc = desc.usage(DXVK_USAGE).flags(vk::ImageCreateFlags::MUTABLE_FORMAT).push_next(&mut formats);
+            }
             // SAFETY: a live device; the name and the descriptions live through the calls.
             unsafe {
                 picture.image = device.create_image(&desc, None).map_err(error)?;
                 let needs = device.get_image_memory_requirements(picture.image);
                 let mut alone = vk::MemoryDedicatedAllocateInfo::default().image(picture.image);
-                let mut by_name = vk::ImportMemoryWin32HandleInfoKHR::default().handle_type(kind).name(name.as_ptr());
                 let desc = vk::MemoryAllocateInfo::default()
                     .allocation_size(needs.size)
                     .memory_type_index(driver.gpu.memory_type(needs.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?)
-                    .push_next(&mut by_name)
+                    .push_next(&mut from)
                     .push_next(&mut alone);
                 picture.memory = device.allocate_memory(&desc, None).map_err(error)?;
                 device.bind_image_memory(picture.image, picture.memory, 0).map_err(error)?;

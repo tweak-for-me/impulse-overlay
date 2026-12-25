@@ -9,10 +9,11 @@ use windows::{
         Foundation::HANDLE,
         System::Threading::{GetThreadId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION},
     },
-    core::{BOOL, Owned, Result},
+    core::{BOOL, Owned},
 };
 
 use super::library::function;
+use crate::error::Result;
 
 type GetContext = unsafe extern "system" fn(HANDLE, *mut c_void) -> BOOL;
 static GET_CONTEXT: OnceLock<GetContext> = OnceLock::new();

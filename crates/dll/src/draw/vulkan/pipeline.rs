@@ -3,13 +3,15 @@
 use std::{ffi::CStr, slice::from_ref, sync::Arc};
 
 use ash::{Device, vk};
-use windows::core::Result;
 
-use crate::draw::{
-    quad::{INPUTS, Quad},
-    turns::PLACES,
+use crate::{
+    draw::{
+        quad::{INPUTS, Quad},
+        turns::PLACES,
+    },
+    error::Result,
+    process::driver::error,
 };
-use crate::process::driver::error;
 
 static CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quad.spv"));
 

@@ -74,7 +74,7 @@ fn a_stale_wake_does_not_confirm_a_copy() -> Result<()> {
     let session = u64::from(std::process::id()) << 32 | 12;
     let images = q.images(session, picture)?;
     let mapping = crate::Mapping::new(session, picture)?;
-    let paint = || mapping.view().paint(0, 1, 0, || images.fill(0, &[42; 256], Rect::full((8, 8))));
+    let paint = || mapping.view().paint(0, 1, || images.fill(0, &[42; 256], Rect::full((8, 8))));
     // SAFETY: the queue holds both resources after the failed wake. Release the gate before assertions.
     unsafe {
         let gate: ID3D12Fence = q.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;

@@ -62,7 +62,8 @@ pub fn run(kind: Kind) -> Result<()> {
         if !host.0.wait()?.success() {
             return Err(format!("the {turn} host failed").into());
         }
-        until(Duration::from_secs(1), "the game's own frame after the host", || clear(window))?;
+        until(Duration::from_secs(1), "the game's own frame after the host", || clear(window))
+            .map_err(|error| format!("{error}, {}", seen(window)))?;
     }
     let mark = ["mark", &pid.to_string(), "5", name, &thing.to_string()];
     let mut host = Running(Command::new(env::current_exe()?).args(mark).spawn()?);

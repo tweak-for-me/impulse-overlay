@@ -68,8 +68,9 @@ pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()
         report.tick(&host);
         sleep(Duration::from_millis(16));
     }
-    // A driver may show Vulkan's frames through DXGI: a picture there says nothing about ours.
+    // A driver may show Vulkan's frames through DXGI: a picture there says nothing about ours. Wine shows Direct3D's through Vulkan.
     if let Some((kind, _)) = stand_in
+        && !gpu::wine()
         && host.api() != Some(kind.api())
     {
         return Err(format!("drawn through {:?}", host.api()).into());

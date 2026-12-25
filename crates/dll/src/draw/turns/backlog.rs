@@ -1,15 +1,13 @@
 //! Two D3D12 queues with independent completion gates. No swap chain or draw calls.
 
-use windows::{
-    Win32::{
-        Foundation::{CloseHandle, E_FAIL, HANDLE, WAIT_OBJECT_0},
-        Graphics::{Direct3D::D3D_FEATURE_LEVEL_11_0, Direct3D12::*},
-        System::Threading::{CreateEventW, WaitForSingleObject},
-    },
-    core::Error,
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+    Graphics::{Direct3D::D3D_FEATURE_LEVEL_11_0, Direct3D12::*},
+    System::Threading::{CreateEventW, WaitForSingleObject},
 };
 
 use super::{tests::Mapped, *};
+use crate::error::Error;
 
 struct Queue {
     commands: ID3D12CommandQueue,
@@ -35,7 +33,7 @@ impl Queue {
         // SAFETY: Drop opens the gate on early exit too.
         unsafe {
             self.commands.Wait(&self.gate, 1)?;
-            self.commands.Signal(&self.done, turns.submit(turn))
+            Ok(self.commands.Signal(&self.done, turns.submit(turn))?)
         }
     }
 
@@ -52,7 +50,7 @@ impl Queue {
             self.gate.Signal(1)?;
             self.done.SetEventOnCompletion(1, self.event)?;
             if WaitForSingleObject(self.event, 5000) != WAIT_OBJECT_0 || !self.ready(1) {
-                return Err(Error::new(E_FAIL, "a queue did not finish in time"));
+                return Err(Error::new("a queue did not finish in time"));
             }
         }
         Ok(())
@@ -94,7 +92,7 @@ impl Fixture {
     }
 
     fn paint(&self, revision: u64) -> Result<bool> {
-        self.mapped.view.paint(0, revision, 0, || Ok::<_, Error>(()))
+        self.mapped.view.paint(0, revision, || Ok::<_, Error>(()))
     }
 
     fn pass(&self, turns: &mut Turns, visible: bool, ready: impl FnMut(usize, u64) -> bool) -> Result<bool> {
@@ -158,7 +156,7 @@ fn rejecting_an_import_blocks_only_that_surface() -> Result<()> {
     assert!(!fixture.pass(&mut turns, true, idle)?);
     assert!(fixture.paint(2)?);
     let fresh = Mapped::new(fixture.batch.session, 2)?;
-    assert!(fresh.view.paint(0, 1, 0, || Ok::<_, Error>(()))?);
+    assert!(fresh.view.paint(0, 1, || Ok::<_, Error>(()))?);
     fixture.batch = replacement;
     assert!(fixture.pass(&mut turns, true, idle)?);
     Ok(())

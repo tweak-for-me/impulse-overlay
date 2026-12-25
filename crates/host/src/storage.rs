@@ -129,8 +129,17 @@ pub struct Texture {
     pub kmt: u64,
 }
 
+pub fn tell(view: &pixels::View, textures: &[Texture]) {
+    for (slot, texture) in textures.iter().enumerate() {
+        view.tell(slot, texture.kmt);
+    }
+}
+
 pub fn textures(device: &ID3D11Device, session: u64, picture: Picture) -> Result<Vec<Texture>> {
-    let keyed = Picture::interop(picture.surface) && !picture.kmt();
+    let interop = Picture::interop(picture.surface);
+    let keyed = interop && !picture.kmt();
+    // Nothing there opens a texture by its name.
+    let unnamed = picture.kmt() || !interop && gpu::wine();
     let sharing = if keyed { D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX } else { D3D11_RESOURCE_MISC_SHARED };
     let desc = D3D11_TEXTURE2D_DESC {
         Width: picture.width,
@@ -140,7 +149,7 @@ pub fn textures(device: &ID3D11Device, session: u64, picture: Picture) -> Result
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-        MiscFlags: (sharing.0 | if picture.kmt() { 0 } else { D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 }) as u32,
+        MiscFlags: (sharing.0 | if unnamed { 0 } else { D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 }) as u32,
         ..Default::default()
     };
     let mut slots = Vec::with_capacity(SLOTS as usize);
@@ -151,7 +160,7 @@ pub fn textures(device: &ID3D11Device, session: u64, picture: Picture) -> Result
             device.CreateTexture2D(&desc, None, Some(&mut image))?;
             let image: ID3D11Texture2D = image.ok_or("no texture")?;
             let mutex = keyed.then(|| image.cast::<IDXGIKeyedMutex>()).transpose()?;
-            let (name, kmt) = if picture.kmt() {
+            let (name, kmt) = if unnamed {
                 (None, image.cast::<IDXGIResource>()?.GetSharedHandle()?.0 as u64)
             } else {
                 let name = HSTRING::from(protocol::texture_name(session, picture.surface, slot));

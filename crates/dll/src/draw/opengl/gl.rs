@@ -9,14 +9,16 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::E_FAIL,
         Graphics::Gdi::HDC,
         Graphics::OpenGL::{HGLRC, PIXELFORMATDESCRIPTOR},
     },
-    core::{BOOL, Error, Result},
+    core::BOOL,
 };
 
-use crate::process::library::function;
+use crate::{
+    error::{Error, Result},
+    process::library::{function, wine},
+};
 
 macro_rules! functions {
     ($($dll:literal $name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
@@ -83,7 +85,7 @@ pub fn load() -> Result<()> {
 }
 
 pub fn get() -> Result<&'static Gl> {
-    GL.get().ok_or_else(|| Error::new(E_FAIL, "OpenGL is not looked up"))
+    GL.get().ok_or_else(|| Error::new("OpenGL is not looked up"))
 }
 
 /// The game's context current again when this goes.
@@ -122,10 +124,23 @@ impl Gl {
         unsafe {
             // Even a failed wglMakeCurrent can detach the current context.
             let before = Bound { gl: self, dc: (self.wglGetCurrentDC)(), context: (self.wglGetCurrentContext)() };
-            if !(self.wglMakeCurrent)(dc, context).as_bool() {
+            if !self.switch(dc, context).as_bool() {
                 return Err(Error::from_thread());
             }
             Ok(before)
+        }
+    }
+
+    /// # Safety
+    /// As for `wglMakeCurrent`.
+    unsafe fn switch(&self, dc: HDC, context: HGLRC) -> BOOL {
+        // SAFETY: the caller's promise.
+        unsafe {
+            if wine() {
+                // There a window has a back buffer for each current context: this one leaves its own to the next.
+                let _ = (self.wglMakeCurrent)(HDC::default(), HGLRC::default());
+            }
+            (self.wglMakeCurrent)(dc, context)
         }
     }
 
@@ -133,13 +148,13 @@ impl Gl {
     pub fn check(&self) -> Result<()> {
         // SAFETY: a plain call, with a context current.
         let code = unsafe { (self.glGetError)() };
-        if code == 0 { Ok(()) } else { Err(Error::new(E_FAIL, format!("OpenGL error {code:#x}"))) }
+        if code == 0 { Ok(()) } else { Err(Error::new(format!("OpenGL error {code:#x}"))) }
     }
 }
 
 impl Drop for Bound {
     fn drop(&mut self) {
         // SAFETY: the same, for what was current before.
-        let _ = unsafe { (self.gl.wglMakeCurrent)(self.dc, self.context) };
+        let _ = unsafe { self.gl.switch(self.dc, self.context) };
     }
 }

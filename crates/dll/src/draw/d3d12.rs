@@ -16,7 +16,7 @@ use windows::{
             },
         },
     },
-    core::{Error, Interface, Result},
+    core::Interface,
 };
 
 use super::{
@@ -25,6 +25,7 @@ use super::{
     scene::{Batch, Scene, texture_names},
     turns::{PLACES, Surfaces, TURNS, Turns},
 };
+use crate::error::{Error, Result};
 
 pub struct Renderer {
     device: ID3D12Device,
@@ -128,11 +129,11 @@ impl Renderer {
         let import = |batch: &Batch, place, reads: &Reads<_>| {
             let textures = open(&self.device, &self.pictures, batch, self.stride, place);
             // SAFETY: only a live device can recover by changing the host uploader.
-            reads.import(block, batch, textures, || unsafe { self.device.GetDeviceRemovedReason() })
+            reads.import(block, batch, textures, || Ok(unsafe { self.device.GetDeviceRemovedReason() }?))
         };
         let now = self.surfaces.prepare(scene, block, &mut self.turns, ready, import, |_| None)?;
         if removed {
-            return Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED.into());
+            return Err(windows::core::Error::from(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED).into());
         }
         let Some(now) = now else { return Ok(false) };
         let count = scene.quads.len().min(MAX_QUADS);
@@ -286,7 +287,7 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, format: DXGI_FORM
         ..Default::default()
     };
     // SAFETY: the description, the inputs and the code live through the call.
-    unsafe { device.CreateGraphicsPipelineState(&desc) }
+    Ok(unsafe { device.CreateGraphicsPipelineState(&desc) }?)
 }
 
 fn transition(resource: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {

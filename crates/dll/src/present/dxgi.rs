@@ -14,11 +14,12 @@ use windows::{
         Foundation::E_FAIL,
         Graphics::Dxgi::{DXGI_PRESENT_TEST, IDXGISwapChain},
     },
-    core::{HRESULT, Interface, Result},
+    core::{HRESULT, Interface},
 };
 
 use crate::{
     draw::Target,
+    error::Result,
     overlay,
     process::{
         detour::{enable, put_behind},

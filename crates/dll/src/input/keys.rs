@@ -4,11 +4,11 @@ use std::sync::{OnceLock, atomic::Ordering::Acquire};
 
 use windows::{
     Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState},
-    core::{BOOL, Result},
+    core::BOOL,
 };
 
 use super::TAKEN;
-use crate::process::detour::detour;
+use crate::{error::Result, process::detour::detour};
 
 type KeyState = unsafe extern "system" fn(i32) -> i16;
 type KeyboardState = unsafe extern "system" fn(*mut [u8; 256]) -> BOOL;

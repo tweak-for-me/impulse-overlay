@@ -20,7 +20,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::GetClientRect,
     },
-    core::{BOOL, Result},
+    core::BOOL,
 };
 
 use crate::{
@@ -28,6 +28,7 @@ use crate::{
         Frame, Source, Target,
         opengl::{Image, gl},
     },
+    error::Result,
     overlay,
     process::detour::{detour, enable},
 };

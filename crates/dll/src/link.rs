@@ -14,8 +14,10 @@ use windows::{
             },
         },
     },
-    core::{Error, HSTRING, Result},
+    core::HSTRING,
 };
+
+use crate::error::{Error, Result};
 
 pub struct Link {
     block: *const Block,
@@ -115,7 +117,7 @@ fn a_host_with_only_the_header_can_read_why_the_dll_refused() -> Result<()> {
         assert_eq!(header.status.load(Ordering::Acquire), Status::Version as u32);
         assert_eq!(header.note.read(), format!("protocol {VERSION} here, {} in the host", VERSION + 1));
         UnmapViewOfFile(view)?;
-        CloseHandle(mapping)
+        Ok(CloseHandle(mapping)?)
     }
 }
 
@@ -133,7 +135,7 @@ impl Attach {
     pub fn new(dll: &str) -> Result<Self> {
         let name = HSTRING::from(protocol::attach_name(std::process::id(), dll));
         // SAFETY: a plain call; the event lives as long as the game.
-        unsafe { CreateEventW(None, false, false, &name) }.map(Self)
+        Ok(Self(unsafe { CreateEventW(None, false, false, &name) }?))
     }
 
     pub fn wait(&self) {

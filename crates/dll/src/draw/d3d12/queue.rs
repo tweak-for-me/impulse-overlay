@@ -5,20 +5,20 @@
 use std::{ffi::c_void, sync::Mutex};
 
 use windows::{
-    Win32::{
-        Foundation::E_FAIL,
-        Graphics::{
-            Direct3D12::ID3D12CommandQueue,
-            Dxgi::{Common::DXGI_FORMAT_UNKNOWN, DXGI_MAX_SWAP_CHAIN_BUFFERS, DXGI_SWAP_CHAIN_FLAG, IDXGISwapChain1, IDXGISwapChain3},
-        },
+    Win32::Graphics::{
+        Direct3D12::ID3D12CommandQueue,
+        Dxgi::{Common::DXGI_FORMAT_UNKNOWN, DXGI_MAX_SWAP_CHAIN_BUFFERS, DXGI_SWAP_CHAIN_FLAG, IDXGISwapChain1, IDXGISwapChain3},
     },
-    core::{Error, Interface, Result},
+    core::Interface,
 };
 
-use crate::process::{
-    library::class_module,
-    memory::{Reader, read, words},
-    probe::{d3d12_chain, d3d12_queue},
+use crate::{
+    error::{Error, Result},
+    process::{
+        library::class_module,
+        memory::{Reader, read, words},
+        probe::{d3d12_chain, d3d12_queue},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -52,7 +52,7 @@ impl Queues {
         let [held, class] = self.readers.get_mut(buffer as usize).ok_or_else(Error::empty)?;
         let queue = held.read(chain.as_raw() as usize + offset + buffer as usize * size_of::<usize>());
         let queue = queue.filter(|&queue| class.read(queue) == Some(vtable));
-        let queue = queue.ok_or_else(|| Error::new(E_FAIL, "no queue in the swap chain"))? as *mut c_void;
+        let queue = queue.ok_or_else(|| Error::new("no queue in the swap chain"))? as *mut c_void;
         // SAFETY: an object with a queue's vtable, which the swap chain keeps alive.
         unsafe { ID3D12CommandQueue::from_raw_borrowed(&queue) }.cloned().ok_or_else(Error::empty)
     }
@@ -72,7 +72,7 @@ fn find() -> Result<(IDXGISwapChain1, Place)> {
         (Some(index), Some(vtable)) => Ok((chain.cast()?, Place { offset: index * size_of::<usize>(), vtable })),
         _ => {
             let of = |object| class_module(object).unwrap_or_default();
-            Err(Error::new(E_FAIL, format!("a swap chain of {} does not hold its queues of {}", of(address), of(queues[0]))))
+            Err(Error::new(format!("a swap chain of {} does not hold its queues of {}", of(address), of(queues[0]))))
         }
     }
 }

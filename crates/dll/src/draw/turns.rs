@@ -1,12 +1,12 @@
 //! What the GPU may still be at, for the APIs that leave it to us: lists drawn in turn and the pictures they read.
 
 use protocol::SLOTS;
-use windows::core::Result;
 
 use super::{
     pixels::Reads,
     scene::{Batch, LAYERS, Scene},
 };
+use crate::error::Result;
 
 /// Lists the GPU may be at. More than a game queues, so there is a free one.
 pub const TURNS: usize = 6;
@@ -185,10 +185,11 @@ mod tests {
                 CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
             },
         },
-        core::{Error, HSTRING},
+        core::HSTRING,
     };
 
     use super::*;
+    use crate::error::Error;
 
     /// A named mapping the host paints through, while production opens the same pages by name.
     pub(super) struct Mapped {
@@ -239,7 +240,7 @@ mod tests {
         let picture = protocol::Picture::new(protocol::Api::D3D12, 1, 8, 8);
         block.atlas.show(picture);
         let mapped = Mapped::new(session, 1)?;
-        let paint = |slot| mapped.view.paint(slot, 1, 0, || Ok::<_, Error>(()));
+        let paint = |slot| mapped.view.paint(slot, 1, || Ok::<_, Error>(()));
         assert!(paint(0)? && paint(1)?);
         mapped.view.set_generation(2);
         scene.generation = 1;

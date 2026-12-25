@@ -12,13 +12,14 @@ use ash::{
 };
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, HMODULE},
+        Foundation::HMODULE,
         System::{LibraryLoader::GetProcAddress, ProcessStatus::K32EnumProcessModules, Threading::GetCurrentProcess},
     },
-    core::{Error, Result, s},
+    core::s,
 };
 
 use super::library;
+use crate::error::{Error, Result};
 
 type GetInstanceFunction = unsafe extern "system" fn(vk::Instance, *const c_char) -> vk::PFN_vkVoidFunction;
 
@@ -72,7 +73,7 @@ impl Driver {
             let look = |instance, name: &CStr| get(instance, name.as_ptr()).map_or(null(), |function| function as *const c_void);
             let create = look(vk::Instance::null(), c"vkCreateInstance");
             if create.is_null() {
-                return Err(Error::new(E_FAIL, "no vkCreateInstance"));
+                return Err(Error::new("no vkCreateInstance"));
             }
             let create: vk::PFN_vkCreateInstance = transmute(create);
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
@@ -104,7 +105,7 @@ impl Driver {
         // SAFETY: a live instance; the device is ours and goes at the end.
         unsafe {
             let physical = instance.enumerate_physical_devices().map_err(error)?;
-            let physical = *physical.first().ok_or_else(|| Error::new(E_FAIL, "no GPU"))?;
+            let physical = *physical.first().ok_or_else(|| Error::new("no GPU"))?;
             let mut id = vk::PhysicalDeviceIDProperties::default();
             instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id));
             let gpu = Gpu {
@@ -119,7 +120,7 @@ impl Driver {
             let device = instance.create_device(physical, &desc, None).map_err(error)?;
             let driver = Self { device_function: instance.fp_v1_0().get_device_proc_addr, gpu };
             let target = |name: &CStr| match driver.function(device.handle(), name) {
-                function if function.is_null() => Err(Error::new(E_FAIL, format!("no {}", name.to_string_lossy()))),
+                function if function.is_null() => Err(Error::new(format!("no {}", name.to_string_lossy()))),
                 function => Ok(function.cast_mut()),
             };
             let targets: Result<_> = (|| {
@@ -151,17 +152,28 @@ impl Driver {
         }
     }
 
+    /// Looks up this one function alone: all of them take Wine milliseconds of the game's frame.
     pub fn semaphore(&self, device: vk::Device) -> Result<vk::Semaphore> {
-        // SAFETY: the game's device, alive as its swap chain is.
-        unsafe { self.device(device).create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.map_err(error)
+        let mut made = vk::Semaphore::null();
+        // SAFETY: the game's device, alive as its swap chain is; the function has the type its name says.
+        unsafe {
+            let create: Option<vk::PFN_vkCreateSemaphore> = transmute(self.function(device, c"vkCreateSemaphore"));
+            let create = create.ok_or_else(|| Error::new("no vkCreateSemaphore"))?;
+            create(device, &vk::SemaphoreCreateInfo::default(), null(), &mut made).result().map_err(error)?;
+        }
+        Ok(made)
     }
 
     /// Those of a swap chain that is gone.
     pub fn destroy(&self, device: vk::Device, semaphores: impl ExactSizeIterator<Item = vk::Semaphore>) {
         if semaphores.len() > 0 {
-            let device = self.device(device);
-            // SAFETY: made on this device, and nothing presents with them any more.
-            semaphores.for_each(|semaphore| unsafe { device.destroy_semaphore(semaphore, None) });
+            // SAFETY: as above; made on this device, and nothing presents with them any more.
+            unsafe {
+                let destroy: Option<vk::PFN_vkDestroySemaphore> = transmute(self.function(device, c"vkDestroySemaphore"));
+                if let Some(destroy) = destroy {
+                    semaphores.for_each(|semaphore| destroy(device, semaphore, null()));
+                }
+            }
         }
     }
 
@@ -207,10 +219,10 @@ impl Gpu {
     pub fn memory_type(&self, allowed: u32, wanted: vk::MemoryPropertyFlags) -> Result<u32> {
         (0..self.memory.memory_type_count)
             .find(|&index| allowed & 1 << index != 0 && self.memory.memory_types[index as usize].property_flags.contains(wanted))
-            .ok_or_else(|| Error::new(E_FAIL, "no such memory"))
+            .ok_or_else(|| Error::new("no such memory"))
     }
 }
 
 pub fn error(result: vk::Result) -> Error {
-    Error::new(E_FAIL, format!("Vulkan: {result:?}"))
+    Error::new(format!("Vulkan: {result:?}"))
 }

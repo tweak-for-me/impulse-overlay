@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, HMODULE},
+        Foundation::HMODULE,
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0},
             Direct3D9::*,
@@ -18,13 +18,14 @@ use windows::{
         },
         UI::WindowsAndMessaging::GetDesktopWindow,
     },
-    core::{Error, GUID, HRESULT, IUnknown, Interface, Result},
+    core::{GUID, HRESULT, IUnknown, Interface},
 };
 
 use super::{
     library::{class_module, function, lies_in, pointer_on_disk},
     memory::words,
 };
+use crate::error::{Error, Result};
 
 pub const DXGI: &str = "dxgi.dll";
 pub const D3D9: &str = "d3d9.dll";
@@ -117,7 +118,7 @@ pub fn d3d12_chain() -> Result<(IDXGISwapChain1, ID3D12Device)> {
 pub fn d3d12_queue(device: &ID3D12Device) -> Result<ID3D12CommandQueue> {
     let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() };
     // SAFETY: a live device.
-    unsafe { device.CreateCommandQueue(&desc) }
+    Ok(unsafe { device.CreateCommandQueue(&desc) }?)
 }
 
 /// A swap chain without a window, to look into. `device`: a D3D11 device or a D3D12 queue.
@@ -158,5 +159,5 @@ fn behind_proxy(chain: IDXGISwapChain1) -> Result<IDXGISwapChain1> {
             // SAFETY: an object of dxgi.dll the proxy keeps alive.
             unsafe { IUnknown::from_raw_borrowed(&inner) }?.cast().ok()
         })
-        .ok_or_else(|| Error::new(E_FAIL, format!("a swap chain of {module}")))
+        .ok_or_else(|| Error::new(format!("a swap chain of {module}")))
 }

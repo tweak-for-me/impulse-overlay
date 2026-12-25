@@ -56,7 +56,7 @@ fn pending_is_private_and_the_last_frame_needs_no_repaint() -> Result<()> {
         std::thread::yield_now();
     }
     let first = layer.mapping.view().acquire(0).ok_or("not released")?;
-    assert_eq!((first.revision, first.handle), (1, 0));
+    assert_eq!(first.revision, 1);
     assert!(layer.pending());
     assert!(layer.mapping.view().acquire(1).is_none());
     assert!(layer.wait(&block)?);

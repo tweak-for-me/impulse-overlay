@@ -11,13 +11,16 @@ use windows::{
         Foundation::{HANDLE, RECT, S_FALSE},
         Graphics::Direct3D9::*,
     },
-    core::{Error, Interface, Result},
+    core::Interface,
 };
 
-use crate::draw::{
-    pixels::{Pixels, Published},
-    quad::Quad,
-    scene::Batch,
+use crate::{
+    draw::{
+        pixels::{Pixels, Published},
+        quad::Quad,
+        scene::Batch,
+    },
+    error::{Error, Result},
 };
 
 pub type Vertex = [f32; 6];
@@ -109,7 +112,7 @@ pub fn prepare(
                     } else {
                         let slot = &mut slots[batch.slot];
                         if slot.is_none() {
-                            *slot = Some(Import::open(device, batch.size, ticket.handle)?);
+                            *slot = Some(Import::open(device, batch.size, view.handle(batch.slot))?);
                         }
                         let source = slot.as_mut().ok_or_else(Error::empty)?;
                         source.copy(device, texture)?;
@@ -205,7 +208,7 @@ impl Import {
         // SAFETY: equal-size render targets on this device, outside a scene.
         unsafe {
             device.StretchRect(&self.texture.GetSurfaceLevel(0)?, null(), &target.GetSurfaceLevel(0)?, null(), D3DTEXF_NONE)?;
-            self.finished.Issue(D3DISSUE_END)
+            Ok(self.finished.Issue(D3DISSUE_END)?)
         }
     }
 }
@@ -237,7 +240,7 @@ fn upload(
             to.copy_from_nonoverlapping(from, row);
         }
         staging.UnlockRect(0)?;
-        device.UpdateTexture(staging, target)
+        Ok(device.UpdateTexture(staging, target)?)
     }
 }
 

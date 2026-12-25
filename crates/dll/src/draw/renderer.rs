@@ -6,14 +6,14 @@ use ash::vk;
 use protocol::{Api, Block};
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, LUID},
+        Foundation::LUID,
         Graphics::{
             Direct3D11::ID3D11Device,
             Direct3D12::ID3D12Device,
             Dxgi::{Common::DXGI_FORMAT, DXGI_SWAP_CHAIN_DESC, IDXGIDevice, IDXGISwapChain},
         },
     },
-    core::{Error, Interface, Result},
+    core::Interface,
 };
 
 use super::{
@@ -21,6 +21,7 @@ use super::{
     scene::{Scene, plain},
     vulkan,
 };
+use crate::error::{Error, Result};
 
 /// What the host must know to draw for this game.
 pub struct Home {
@@ -56,7 +57,7 @@ impl<U: Clone + Send + 'static, R: Send + 'static> Coming<U, R> {
 
     fn ready(&mut self) -> Result<Option<Box<R>>> {
         let Some(making) = self.making.take_if(|making| making.is_finished()) else { return Ok(None) };
-        let made = making.join().map_err(|_| Error::new(E_FAIL, "a panic while making the renderer"))?;
+        let made = making.join().map_err(|_| Error::new("a panic while making the renderer"))?;
         made.map(Box::new).map(Some)
     }
 }
@@ -183,7 +184,7 @@ impl Renderer {
                 }
                 (Self::D3D12(renderer), _) => (Api::D3D12, number(renderer.device().GetAdapterLuid())),
                 (Self::D3D12Coming(coming), _) => (Api::D3D12, number(coming.of.0.GetAdapterLuid())),
-                (Self::Vulkan(_) | Self::VulkanComing(_), _) => return Err(Error::new(E_FAIL, "another API's frame")),
+                (Self::Vulkan(_) | Self::VulkanComing(_), _) => return Err(Error::new("another API's frame")),
             }
         };
         let copies = if let Target::Vulkan(image) = target { image.driver.gpu.d3d12.unwrap_or_default() } else { Default::default() };

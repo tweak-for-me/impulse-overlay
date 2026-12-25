@@ -11,17 +11,9 @@ use std::{
 };
 
 use minhook::MinHook;
-use windows::{
-    Win32::{
-        Foundation::E_FAIL,
-        System::{
-            Memory::{
-                MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
-            },
-            Threading::GetCurrentThread,
-        },
-    },
-    core::{Error, Result},
+use windows::Win32::System::{
+    Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect},
+    Threading::GetCurrentThread,
 };
 
 use self::code::{STUB, stub, undo};
@@ -29,6 +21,7 @@ use super::{
     library::{function, on_disk},
     memory, threads,
 };
+use crate::error::{Error, Result};
 
 /// What others replace at a function's beginning with a jump of theirs.
 const PATCH: usize = 5;
@@ -119,7 +112,7 @@ fn beginning(target: usize) -> Option<(Code, Code)> {
 }
 
 fn hook_error(status: minhook::MH_STATUS) -> Error {
-    Error::new(E_FAIL, format!("{status:?}"))
+    Error::new(format!("{status:?}"))
 }
 
 #[cfg(test)]

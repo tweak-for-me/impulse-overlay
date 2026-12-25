@@ -7,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpu::Sheet;
+use gpu::{Completion, Sheet};
 use overlay_sdk::{Dll, Error, Event, InputEvent, Layer, Overlay, Pixels, Rect, Texture};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
         UI::WindowsAndMessaging::{
-            FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_KEYDOWN, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
         },
     },
     core::w,
@@ -58,9 +58,12 @@ pub fn run(way: &str) -> Result<()> {
         _ => None,
     })?;
     stand.sees("a layer made before the first frame", &[([20, 30], Some(RED)), ([219, 129], Some(RED)), ([19, 30], None)])?;
-    // SAFETY: the device is the sheet's alone.
-    let mut sheet = unsafe { Sheet::apart(&gpu::d3d11(adapter)?, BADGE)? };
+    let device = gpu::d3d11(adapter)?;
+    // SAFETY: the device is this thread's alone. A processor in place of a GPU, as in a container, shares no fences.
+    let mut sheet = unsafe { Sheet::apart(&device, BADGE).or_else(|_| Sheet::new(&device, BADGE))? };
     sheet.paint(&filled(BADGE, BLUE, None).bgra, Rect::full(BADGE))?;
+    // SAFETY: as above.
+    unsafe { Completion::new(&device)?.finish(|_| Ok(()))? };
     let badge = overlay.layer(2);
     let types = sheet.layer([0; 2]);
     let picture = Texture { shared: types.texture, ready: types.ready };
@@ -174,6 +177,10 @@ impl Stand {
         let mut last = Vec::new();
         until(LIMIT, what, || {
             let shot = Shot::take(self.window()?).ok()?;
+            // Over the small window, before the large one is there.
+            if points.iter().any(|&([x, y], _)| x >= shot.width || y >= shot.height) {
+                return None;
+            }
             last = points.iter().map(|&([x, y], _)| shot.at(x, y)).collect();
             let free = |seen: [u8; 3]| if self.over { seen == [0; 3] } else { is_clear(seen) };
             points.iter().zip(&last).all(|((_, colour), &seen)| colour.map_or(free(seen), |colour| seen == colour)).then_some(())
@@ -199,9 +206,10 @@ impl Stand {
         interactive(true)?;
         post(WM_KEYDOWN, 0x20, 0x39_0001)?;
         hears("a key for the front one", 2, WM_KEYDOWN, 0x39_0001)?;
-        for (message, button) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0), (WM_LBUTTONDBLCLK, 1), (WM_LBUTTONUP, 0)] {
+        // The middle button: the release of one the user holds right now is the game's.
+        for (message, button) in [(WM_MBUTTONDOWN, 0x10), (WM_MBUTTONUP, 0), (WM_MBUTTONDBLCLK, 0x10), (WM_MBUTTONUP, 0)] {
             post(message, button, 215 << 16 | 330)?;
-            let heard = if message == WM_LBUTTONDBLCLK { WM_LBUTTONDOWN } else { message };
+            let heard = if message == WM_MBUTTONDBLCLK { WM_MBUTTONDOWN } else { message };
             hears("a double click on the card", 1, heard, 15 << 16 | 20)?;
         }
         post(WM_KEYDOWN, 0x20, 0x39_0001)?;

@@ -3,10 +3,6 @@
 use std::{slice::from_ref, sync::Arc, time::Duration};
 
 use ash::{Device, vk};
-use windows::{
-    Win32::Foundation::E_FAIL,
-    core::{Error, Result},
-};
 
 use super::{
     Chain, Image, Use,
@@ -22,6 +18,7 @@ use crate::{
         scene::{Batch, LAYERS, Scene},
         turns::{Surfaces, TURNS, Turns},
     },
+    error::{Error, Result},
     process::driver::{Driver, error},
 };
 
@@ -110,7 +107,7 @@ struct Target {
 impl Renderer {
     pub fn new(driver: &'static Driver, (device, queue, format): Use) -> Result<Self> {
         let device = Arc::new(driver.device(device));
-        let family = driver.gpu.family_of(&device, queue).ok_or_else(|| Error::new(E_FAIL, "presents from a queue that cannot draw"))?;
+        let family = driver.gpu.family_of(&device, queue).ok_or_else(|| Error::new("presents from a queue that cannot draw"))?;
         let pipeline = Pipeline::new(&device, format)?;
         // Whatever fails, what was made goes with it.
         let mut made = Self {
@@ -185,7 +182,7 @@ impl Renderer {
         }
         let (device, driver, pipeline) = (&self.device, self.driver, &self.pipeline);
         let open = |batch: &Batch, place, reads: &Reads<_>| {
-            let pictures = reads.import(block, batch, Pictures::open(device, driver, batch), || {
+            let pictures = reads.import(block, batch, Pictures::open(device, driver, batch, reads.handles(batch.layer)), || {
                 // SAFETY: a lost device needs a new renderer, not another upload path.
                 unsafe { device.get_fence_status(self.fences[0]) }.map(|_| ()).map_err(error)
             })?;

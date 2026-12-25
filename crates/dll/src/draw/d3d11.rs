@@ -9,7 +9,7 @@ use windows::{
         Direct3D11::*,
         Dxgi::{Common::DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SHARED_RESOURCE_READ, DXGI_SWAP_CHAIN_DESC, IDXGISwapChain},
     },
-    core::{Error, Interface, Result},
+    core::Interface,
 };
 
 use super::{
@@ -18,6 +18,7 @@ use super::{
     quad::{INPUTS, MAX_QUADS, PIXEL, Quad, VERTEX},
     scene::{Batch, LAYERS, Scene, plain, texture_names},
 };
+use crate::error::{Error, Result};
 
 pub struct Renderer {
     device: ID3D11Device,
@@ -143,7 +144,7 @@ impl Renderer {
         for batch in &scene.batches {
             if self.surfaces[batch.layer].as_ref().is_none_or(|surface| surface.number != batch.surface) {
                 // SAFETY: the device owns the textures we tried to open.
-                let status = || unsafe { self.device.GetDeviceRemovedReason() };
+                let status = || Ok(unsafe { self.device.GetDeviceRemovedReason() }?);
                 let Some(surface) = self.reads.import(block, batch, self.open(batch), status)? else { return Ok(false) };
                 self.surfaces[batch.layer] = Some(surface);
             }

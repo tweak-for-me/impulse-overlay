@@ -16,11 +16,14 @@ use windows::{
         System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW, GetProcAddress},
         UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_KEYSTROKE, XINPUT_STATE},
     },
-    core::{HRESULT, Interface, PCSTR, PCWSTR, Result, s, w},
+    core::{HRESULT, Interface, PCSTR, PCWSTR, s, w},
 };
 
 use super::TAKEN;
-use crate::process::{detour, memory};
+use crate::{
+    error::Result,
+    process::{detour, memory},
+};
 
 static WANTED: AtomicBool = AtomicBool::new(false);
 

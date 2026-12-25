@@ -19,7 +19,7 @@ const BUSY: u64 = u64::MAX;
 #[repr(C)]
 struct Slot {
     revision: AtomicU64,
-    /// A damage rectangle for pixels, a shared handle for interop.
+    /// A damage rectangle for pixels, a legacy shared handle for a texture, 0 for one opened by its name.
     data: AtomicU64,
 }
 
@@ -34,7 +34,6 @@ struct Header {
 pub struct Ticket {
     slot: usize,
     pub revision: u64,
-    pub handle: u64,
 }
 
 /// Four numbers below 65536 in one that is read and written at once.
@@ -170,15 +169,23 @@ impl View {
         true
     }
 
+    /// Before the first picture of a surface: its texture for `slot`.
+    pub fn tell(&self, slot: usize, handle: u64) {
+        self.header().slots[slot].data.store(handle, Relaxed);
+    }
+
+    pub fn handle(&self, slot: usize) -> u64 {
+        self.header().slots[slot].data.load(Relaxed)
+    }
+
     /// The producer finishes GPU work before publishing a revision.
-    pub fn paint<E>(&self, slot: usize, revision: u64, handle: u64, fill: impl FnOnce() -> Result<(), E>) -> Result<bool, E> {
+    pub fn paint<E>(&self, slot: usize, revision: u64, fill: impl FnOnce() -> Result<(), E>) -> Result<bool, E> {
         if self.len != 0 || matches!(revision, 0 | BUSY) {
             return Ok(false);
         }
         let Some(mut lease) = self.claim(slot) else { return Ok(false) };
         lease.revision = 0;
         fill()?;
-        lease.slot.data.store(handle, Relaxed);
         lease.revision = revision;
         Ok(true)
     }
@@ -197,9 +204,8 @@ impl View {
             return None;
         }
         let lease = self.claim(slot)?;
-        lease.slot.data.store(0, Relaxed);
         std::mem::forget(lease);
-        Some(Ticket { slot, revision, handle: 0 })
+        Some(Ticket { slot, revision })
     }
 
     /// An abandoned GPU read stays busy until the surface is replaced.
@@ -208,7 +214,7 @@ impl View {
         if self.len != 0 || lease.revision == 0 {
             return None;
         }
-        let ticket = Ticket { slot, revision: lease.revision, handle: lease.slot.data.load(Relaxed) };
+        let ticket = Ticket { slot, revision: lease.revision };
         std::mem::forget(lease);
         Some(ticket)
     }
@@ -274,16 +280,17 @@ mod tests {
     fn no_reuse_before_gpu_completion() {
         let (_mapping, view) = mapping((2, 1), true);
         assert_eq!(view.acquire(0), None);
-        assert_eq!(view.paint(0, 1, 7, || Ok::<_, ()>(())), Ok(true));
+        view.tell(0, 7);
+        assert_eq!(view.paint(0, 1, || Ok::<_, ()>(())), Ok(true));
         view.set_generation(2);
         assert!(!view.serves(1));
         assert!(view.serves(2));
         let Some(ticket) = view.acquire(0) else { panic!("no ticket") };
-        assert_eq!((ticket.revision, ticket.handle), (1, 7));
-        assert_eq!(view.paint(0, 2, 8, || Err(())), Ok(false));
+        assert_eq!((ticket.revision, view.handle(0)), (1, 7));
+        assert_eq!(view.paint(0, 2, || Err(())), Ok(false));
         assert_eq!(view.acquire(0), None);
         view.release(ticket);
-        assert_eq!(view.paint(0, 2, 8, || Err(())), Err(()));
+        assert_eq!(view.paint(0, 2, || Err(())), Err(()));
         assert_eq!(view.acquire(0), None);
         view.fallback();
         assert!(view.failed());

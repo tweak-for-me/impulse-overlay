@@ -21,6 +21,10 @@ pub struct GpuPriority(());
 
 impl GpuPriority {
     pub fn realtime() -> Result<Self> {
+        // It has no such functions: a call ends the process.
+        if crate::wine() {
+            return Err("no GPU priorities under Wine".into());
+        }
         let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
         if held.0 == 0 {
             held.1 = class()?;

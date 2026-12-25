@@ -34,8 +34,8 @@ impl<P: Default> Reads<P> {
         &mut self,
         scene: &mut Scene,
         block: &protocol::Block,
-        mut finished: impl FnMut(&P) -> windows::core::Result<bool>,
-    ) -> windows::core::Result<()> {
+        mut finished: impl FnMut(&P) -> crate::error::Result<bool>,
+    ) -> crate::error::Result<()> {
         for (index, entry) in self.0.iter_mut().enumerate() {
             let batch = scene.batches.iter().find(|batch| batch.layer == index);
             if let Some(batch) = batch
@@ -60,9 +60,9 @@ impl<P: Default> Reads<P> {
         &self,
         block: &protocol::Block,
         batch: &Batch,
-        opened: windows::core::Result<T>,
-        device_status: impl FnOnce() -> windows::core::Result<()>,
-    ) -> windows::core::Result<Option<T>> {
+        opened: crate::error::Result<T>,
+        device_status: impl FnOnce() -> crate::error::Result<()>,
+    ) -> crate::error::Result<Option<T>> {
         match batch.import(block, opened) {
             Ok(surface) => Ok(surface),
             Err(_) => {
@@ -75,6 +75,12 @@ impl<P: Default> Reads<P> {
                 Ok(None)
             }
         }
+    }
+
+    /// Of the textures of a layer that is read, 0 for one to open by its name.
+    pub fn handles(&self, layer: usize) -> impl Iterator<Item = u64> {
+        let view = self.0[layer].as_ref().map(|read| &read.surface.view);
+        (0..SLOTS as usize).map(move |slot| view.map_or(0, |view| view.handle(slot)))
     }
 
     pub fn publication(&self) -> Option<protocol::Publication> {
@@ -100,8 +106,8 @@ impl<P: Default> Layer<P> {
         view: &View,
         next: Option<usize>,
         published: impl FnOnce() -> bool,
-        mut finished: impl FnMut(&P) -> windows::core::Result<bool>,
-    ) -> windows::core::Result<bool> {
+        mut finished: impl FnMut(&P) -> crate::error::Result<bool>,
+    ) -> crate::error::Result<bool> {
         for (slot, held) in self.held.iter_mut().enumerate() {
             if Some(slot) != next
                 && let Some((_, proof)) = held
@@ -125,17 +131,17 @@ impl<P: Default> Layer<P> {
 
 #[cfg(test)]
 #[test]
-fn a_resumed_draw_requires_a_new_completion_marker() -> windows::core::Result<()> {
-    let bytes = pixels::size((8, 8), 1).ok_or_else(windows::core::Error::empty)?;
+fn a_resumed_draw_requires_a_new_completion_marker() -> crate::error::Result<()> {
+    let bytes = pixels::size((8, 8), 1).ok_or_else(crate::error::Error::empty)?;
     let mut storage = vec![0u64; bytes.div_ceil(8)];
     // SAFETY: aligned zeroed header, live for the test.
     let Some(view) = (unsafe { View::new(storage.as_mut_ptr().cast(), bytes) }) else { panic!() };
-    let paint = || view.paint(0, 1, 0, || Ok::<_, windows::core::Error>(()));
+    let paint = || view.paint(0, 1, || Ok::<_, crate::error::Error>(()));
     assert!(paint()?);
     let mut layer = Layer::<u64>::default();
     for serial in [1, 2] {
         assert!(layer.select(&view, Some(0), || true, |_| panic!("active slot"))?);
-        layer.held[0].as_mut().ok_or_else(windows::core::Error::empty)?.1 = serial;
+        layer.held[0].as_mut().ok_or_else(crate::error::Error::empty)?.1 = serial;
         assert!(layer.select(&view, None, || true, |&last| Ok(last < serial))?);
         assert!(!paint()?);
     }
@@ -196,7 +202,7 @@ fn a_repainted_slot_needs_a_new_publication() {
             let published = Published { view: &view, batch: &batch, block: &block };
             block.picture.show(protocol::Picture { slot: 1, ..picture });
             if shared {
-                assert_eq!(view.paint(0, 4, 0, || Ok::<_, ()>(())), Ok(true));
+                assert_eq!(view.paint(0, 4, || Ok::<_, ()>(())), Ok(true));
                 assert!(published.acquire().is_none());
                 block.picture.show(picture);
                 let Some(ticket) = published.acquire() else { panic!() };

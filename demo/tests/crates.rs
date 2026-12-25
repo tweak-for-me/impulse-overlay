@@ -24,13 +24,14 @@ const CRATES: &Rows = &[
 ];
 
 const DLL: &Rows = &[
-    ("present", &["overlay", "draw", "process"]),
-    ("overlay", &["draw", "world", "input", "link"]),
-    ("draw", &["process"]),
+    ("present", &["overlay", "draw", "process", "error"]),
+    ("overlay", &["draw", "world", "input", "link", "error"]),
+    ("draw", &["process", "error"]),
     ("world", &["draw", "process"]),
-    ("input", &["link", "process"]),
-    ("link", &[]),
-    ("process", &[]),
+    ("input", &["link", "process", "error"]),
+    ("link", &["error"]),
+    ("process", &["error"]),
+    ("error", &[]),
 ];
 
 fn check(rows: &Rows, owner: &str, known: &str) {

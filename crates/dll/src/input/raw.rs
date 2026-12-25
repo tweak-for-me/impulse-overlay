@@ -17,11 +17,14 @@ use windows::{
             WindowsAndMessaging::{DefWindowProcW, MSG},
         },
     },
-    core::{BOOL, Result},
+    core::BOOL,
 };
 
 use super::{TAKEN, release};
-use crate::process::{detour::detour, memory};
+use crate::{
+    error::Result,
+    process::{detour::detour, memory},
+};
 
 type Buffered = unsafe extern "system" fn(*mut RAWINPUT, *mut u32, u32) -> u32;
 static BUFFERED: OnceLock<Buffered> = OnceLock::new();

@@ -41,10 +41,10 @@ impl Batch {
         self.current(block).is_some_and(|picture| picture.slot as usize == self.slot)
     }
 
-    /// The host may close the old names between scene capture and import.
-    pub fn import<T>(&self, block: &Block, result: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+    /// Of a surface replaced since the scene was captured nothing holds: its names are closed, its handles may be another's.
+    pub fn import<T>(&self, block: &Block, result: crate::error::Result<T>) -> crate::error::Result<Option<T>> {
         match result {
-            Err(_) if self.current(block).is_none() => Ok(None),
+            _ if self.current(block).is_none() => Ok(None),
             result => result.map(Some),
         }
     }
@@ -96,9 +96,9 @@ impl Scene {
 }
 
 #[test]
-fn a_superseded_texture_name_is_a_miss_not_a_renderer_failure() {
+fn a_superseded_surface_is_a_miss_not_a_renderer_failure() {
+    use crate::error::Error;
     use protocol::Api;
-    use windows::core::Error;
 
     // SAFETY: all protocol fields allow zero.
     let block: Block = unsafe { std::mem::zeroed() };
@@ -108,6 +108,7 @@ fn a_superseded_texture_name_is_a_miss_not_a_renderer_failure() {
     assert!(failed().is_err());
     block.atlas.show(Picture::new(Api::Vulkan, 3, 8, 8));
     assert_eq!(failed(), Ok(None));
+    assert_eq!(batch.import(&block, Ok(())), Ok(None));
 }
 
 pub fn texture_names(batch: &Batch) -> impl Iterator<Item = HSTRING> {

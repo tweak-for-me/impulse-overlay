@@ -10,7 +10,7 @@ fn busy_or_cancelled_snapshot_preserves_the_current_picture() -> Result<()> {
     let mut mapping = Mapping::new(u64::from(std::process::id()) << 32 | 42, picture)?;
     mapping.view().set_generation(1);
     let paint = |view: &View, picture: Picture, revision| {
-        view.paint(picture.slot as usize, revision, 0, || -> Result<()> {
+        view.paint(picture.slot as usize, revision, || -> Result<()> {
             if !view.serves(block.generation.load(Relaxed)) {
                 return Err("stale".into());
             }

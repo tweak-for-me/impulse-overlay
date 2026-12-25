@@ -59,8 +59,10 @@ impl Publisher {
         let picture = Picture::new(api, number, width, height);
         let mapping = Mapping::new(session, picture)?;
         mapping.view().set_generation(generation);
-        let mut slots = Vec::with_capacity(protocol::SLOTS as usize);
-        for image in storage::textures(device, session, picture)? {
+        let textures = storage::textures(device, session, picture)?;
+        storage::tell(mapping.view(), &textures);
+        let mut slots = Vec::with_capacity(textures.len());
+        for image in textures {
             // SAFETY: the caller serializes the immediate context for every slot.
             slots.push((image, unsafe { Completion::new(device)? }));
         }

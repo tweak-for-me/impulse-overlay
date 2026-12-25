@@ -1,2 +1,3 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+disallowed-methods = [{ path = "windows::core::Error::new", reason = "ends a game under Wine before 11: `crate::error::Error::new`" }]

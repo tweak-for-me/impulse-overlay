@@ -1,10 +1,10 @@
 //! The libraries in the game: found, never brought in, as a game must not load an API it does not use because of us.
 
-use std::{ffi::CStr, fs::File, os::windows::io::AsRawHandle, path::Path};
+use std::{ffi::CStr, fs::File, os::windows::io::AsRawHandle, path::Path, sync::OnceLock};
 
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, HANDLE, HMODULE, MAX_PATH},
+        Foundation::{HANDLE, HMODULE, MAX_PATH},
         System::{
             LibraryLoader::{
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -14,10 +14,11 @@ use windows::{
             SystemInformation::GetSystemDirectoryW,
         },
     },
-    core::{Error, HSTRING, Owned, PCSTR, PCWSTR, Result},
+    core::{HSTRING, Owned, PCSTR, PCWSTR},
 };
 
 use super::memory::{bytes, read, read_u32};
+use crate::error::{Error, Result};
 
 /// Pin a loaded system runtime, not a game-local DLL of the same name.
 pub fn loaded(name: &str) -> Option<HMODULE> {
@@ -30,6 +31,12 @@ pub fn loaded(name: &str) -> Option<HMODULE> {
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, &HSTRING::from(format!("{directory}\\{name}")), &mut module).ok()?;
         Some(module)
     }
+}
+
+/// The game runs under Wine, as in Proton.
+pub fn wine() -> bool {
+    static WINE: OnceLock<bool> = OnceLock::new();
+    *WINE.get_or_init(|| function("ntdll.dll", c"wine_get_version").is_ok())
 }
 
 pub fn function(dll: &str, name: &CStr) -> Result<unsafe extern "system" fn() -> isize> {
@@ -59,7 +66,7 @@ pub fn module_at(address: usize) -> Option<String> {
 pub fn lies_in(dll: &str, address: usize) -> Result<()> {
     match module_at(address).unwrap_or_default() {
         module if module == dll => Ok(()),
-        module => Err(Error::new(E_FAIL, format!("a function of {dll} lies in {module}"))),
+        module => Err(Error::new(format!("a function of {dll} lies in {module}"))),
     }
 }
 

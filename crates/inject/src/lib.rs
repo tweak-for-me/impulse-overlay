@@ -15,17 +15,15 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_BAD_LENGTH, HANDLE},
+        Foundation::{ERROR_PARTIAL_COPY, HANDLE, HMODULE},
         System::{
             Diagnostics::{
                 Debug::WriteProcessMemory,
-                ToolHelp::{
-                    CREATE_TOOLHELP_SNAPSHOT_FLAGS, CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
-                    PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
-                },
+                ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
             },
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx},
+            ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleBaseNameW, LIST_MODULES_ALL},
             SystemInformation::GetSystemWow64DirectoryW,
             Threading::{
                 CreateRemoteThread, GetExitCodeThread, IsWow64Process, OpenProcess, PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION,
@@ -44,7 +42,7 @@ pub fn pid_of(exe: &str) -> Result<u32> {
     let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     // SAFETY: a plain Toolhelp walk.
     unsafe {
-        let snapshot = snapshot(TH32CS_SNAPPROCESS, 0)?;
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
         let mut more = Process32FirstW(*snapshot, &mut entry);
         while more.is_ok() {
             if text(&entry.szExeFile).eq_ignore_ascii_case(exe) {
@@ -65,19 +63,36 @@ pub fn has_module(pid: u32, dll: &str) -> Result<bool> {
 
 /// Where `dll` lies in the process.
 fn module(pid: u32, dll: &str) -> Result<Option<usize>> {
-    let mut entry = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
-    // SAFETY: a plain Toolhelp walk.
+    let (mut modules, mut name) = ([HMODULE::default(); 1024], [0; 260]);
+    // SAFETY: the sizes are the arrays'; a module that goes meanwhile only has no name.
     unsafe {
-        let snapshot = snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)?;
-        let mut more = Module32FirstW(*snapshot, &mut entry);
-        while more.is_ok() {
-            if text(&entry.szModule).eq_ignore_ascii_case(dll) {
-                return Ok(Some(entry.modBaseAddr as usize));
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)?);
+        let count = modules_of(&process, &mut modules)?;
+        for module in &modules[..count] {
+            let length = K32GetModuleBaseNameW(*process, Some(*module), &mut name) as usize;
+            if text(&name[..length]).eq_ignore_ascii_case(dll) {
+                return Ok(Some(module.0 as usize));
             }
-            more = Module32NextW(*snapshot, &mut entry);
         }
     }
     Ok(None)
+}
+
+/// Not by Toolhelp: Wine's does not see the modules of a 32-bit process.
+fn modules_of(process: &HANDLE, modules: &mut [HMODULE]) -> Result<usize> {
+    let (mut size, mut tries) = (0, 0);
+    loop {
+        // SAFETY: the size is the array's.
+        let listed = unsafe {
+            K32EnumProcessModulesEx(*process, modules.as_mut_ptr(), size_of_val(modules) as u32, &mut size, LIST_MODULES_ALL.0).ok()
+        };
+        match listed {
+            // Its list changes right now.
+            Err(error) if error.code() == ERROR_PARTIAL_COPY.to_hresult() && tries < 200 => tries += 1,
+            listed => return Ok(listed.map(|()| (size as usize / size_of::<HMODULE>()).min(modules.len()))?),
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// `false`: a 32-bit process on a 64-bit Windows, which takes 32-bit DLLs only.
@@ -156,19 +171,6 @@ fn load_library(pid: u32) -> Result<usize> {
 
 fn text(name: &[u16]) -> String {
     String::from_utf16_lossy(name.split(|&unit| unit == 0).next().unwrap_or_default())
-}
-
-fn snapshot(what: CREATE_TOOLHELP_SNAPSHOT_FLAGS, pid: u32) -> Result<Owned<HANDLE>> {
-    let mut tries = 0;
-    loop {
-        // SAFETY: a plain call; the handle is ours.
-        match unsafe { CreateToolhelp32Snapshot(what, pid).map(|handle| Owned::new(handle)) } {
-            // A process that is loading its modules: Microsoft says to ask again.
-            Err(error) if error.code() == ERROR_BAD_LENGTH.to_hresult() && tries < 200 => tries += 1,
-            snapshot => return Ok(snapshot?),
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[cfg(test)]

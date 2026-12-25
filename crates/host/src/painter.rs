@@ -57,8 +57,7 @@ fn a_late_signal_cannot_publish_the_next_upload() -> Result<()> {
     let session = u64::from(std::process::id()) << 32;
     let mapping = super::Mapping::new(session, picture)?;
     let textures = painter.textures(session, picture)?;
-    let paint =
-        |slot, revision| mapping.view().paint(slot, revision, 0, || painter.fill(&textures[slot], 8, &[42; 256], Rect::full((8, 8))));
+    let paint = |slot, revision| mapping.view().paint(slot, revision, || painter.fill(&textures[slot], 8, &[42; 256], Rect::full((8, 8))));
     assert!(paint(0, 1)?);
     assert!(paint(1, 2)?);
     assert!(painter.usable());

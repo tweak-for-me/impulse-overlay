@@ -5,12 +5,15 @@ mod dxgi;
 mod opengl;
 mod vulkan;
 
-use windows::{
-    Win32::System::LibraryLoader::GetModuleHandleW,
-    core::{Result, w},
-};
+use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::w};
 
-use crate::process::{library::loaded, probe::D3D9};
+use crate::{
+    error::Result,
+    process::{
+        library::{loaded, wine},
+        probe::D3D9,
+    },
+};
 
 /// In every API loaded by now: a game can load another even after its first frame.
 pub fn install(report: impl Fn(String)) {
@@ -23,15 +26,18 @@ pub fn install(report: impl Fn(String)) {
     if loaded("opengl32.dll").is_some() {
         hooked("OpenGL", opengl::install());
     }
-    let d3d11 = loaded("d3d11.dll").is_some();
-    if d3d11 || loaded("d3d12.dll").is_some() {
-        hooked("DXGI", dxgi::install(d3d11));
-    }
-    if loaded(D3D9).is_some() {
-        hooked("Direct3D 9", d3d9::install());
+    // Direct3D shows every frame through Vulkan there.
+    if !wine() {
+        let d3d11 = loaded("d3d11.dll").is_some();
+        if d3d11 || loaded("d3d12.dll").is_some() {
+            hooked("DXGI", dxgi::install(d3d11));
+        }
+        if loaded(D3D9).is_some() {
+            hooked("Direct3D 9", d3d9::install());
+        }
     }
     // SAFETY: this is just a presence check, the handle is not retained.
-    if unsafe { GetModuleHandleW(w!("vulkan-1.dll")) }.is_ok() {
+    if wine() || unsafe { GetModuleHandleW(w!("vulkan-1.dll")) }.is_ok() {
         hooked("Vulkan", vulkan::install());
     }
 }

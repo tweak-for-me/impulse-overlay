@@ -11,7 +11,7 @@ use super::{
     copy,
     painter::{Painter, Texture},
 };
-use crate::Result;
+use crate::{Result, storage};
 
 pub(super) fn check_size((width, height): (u32, u32)) -> Result<()> {
     if width.max(height) > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION {
@@ -33,13 +33,19 @@ impl Images {
         }
     }
 
+    pub fn tell(&self, view: &View) {
+        if let Self::Shared(_, textures) = self {
+            storage::tell(view, textures);
+        }
+    }
+
     pub fn paint(&self, view: &View, picture: Picture, revision: u64, pixels: &[u8], patch: Rect) -> Result<bool> {
         let slot = picture.slot as usize;
         match self {
-            Self::Copy(images) => view.paint(slot, revision, 0, || images.fill(slot, pixels, patch)),
+            Self::Copy(images) => view.paint(slot, revision, || images.fill(slot, pixels, patch)),
             Self::Shared(painter, textures) => {
                 let texture = &textures[slot];
-                view.paint(slot, revision, texture.kmt, || painter.fill(texture, picture.width, pixels, patch))
+                view.paint(slot, revision, || painter.fill(texture, picture.width, pixels, patch))
             }
         }
     }
@@ -95,6 +101,7 @@ impl Cache {
         let session = block.session.load(std::sync::atomic::Ordering::Relaxed);
         if block.can_copy(api, picture)
             && !self.force_d3d11
+            && !gpu::wine()
             && !self.rejected.contains(&adapter)
             && !self.failed_imports.contains(&(api, adapter))
         {

@@ -5,17 +5,20 @@ use std::{ffi::c_void, mem::transmute, ptr::null_mut, sync::OnceLock};
 use windows::{
     Win32::{
         Devices::HumanInterfaceDevice::*,
-        Foundation::{E_FAIL, HINSTANCE},
+        Foundation::HINSTANCE,
         System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
     },
-    core::{Error, GUID, HRESULT, Interface, Result, s},
+    core::{GUID, HRESULT, Interface, s},
 };
 
 use super::{Data, Kind, State, data, state};
-use crate::process::{
-    detour,
-    library::{loaded, module_at},
-    memory,
+use crate::{
+    error::{Error, Result},
+    process::{
+        detour,
+        library::{loaded, module_at},
+        memory,
+    },
 };
 
 type Create = unsafe extern "system" fn(HINSTANCE, u32, *const GUID, *mut *mut c_void, *mut c_void) -> HRESULT;
@@ -161,7 +164,7 @@ fn windows_devices_expose_both_read_methods() -> Result<()> {
 fn bind<const I: usize>(methods: Methods, name: &str) -> Result<()> {
     let own = |at| module_at(at).is_some_and(|module| module == name);
     if !own(methods.state as usize) || !own(methods.data as usize) {
-        return Err(Error::new(E_FAIL, "unexpected DirectInput implementation"));
+        return Err(Error::new("unexpected DirectInput implementation"));
     }
     // A/W interfaces and different device classes can share either method.
     let earlier = || SLOTS[..I].iter().filter_map(|slot| slot.methods.get());

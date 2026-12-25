@@ -7,24 +7,24 @@ use super::interop::Interop;
 use protocol::{Picture, pixels::Rect};
 use windows::Win32::Graphics::OpenGL::{GL_QUADS, GL_UNPACK_ROW_LENGTH};
 
-use windows::{
-    Win32::{
-        Foundation::{E_FAIL, HWND},
-        Graphics::OpenGL::{
-            GL_BGRA_EXT, GL_BLEND, GL_MAX_TEXTURE_SIZE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_RGBA8, GL_TEXTURE_2D, GL_UNSIGNED_BYTE,
-            GL_VERSION, HGLRC,
-        },
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::OpenGL::{
+        GL_BGRA_EXT, GL_BLEND, GL_MAX_TEXTURE_SIZE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_RGBA8, GL_TEXTURE_2D, GL_UNSIGNED_BYTE, GL_VERSION,
+        HGLRC,
     },
-    core::{Error, Result},
 };
 
 use super::{
     Image,
     gl::{self, Gl},
 };
-use crate::draw::{
-    pixels::{Pixels, Published},
-    scene::{LAYERS, Scene, UI},
+use crate::{
+    draw::{
+        pixels::{Pixels, Published},
+        scene::{LAYERS, Scene, UI},
+    },
+    error::{Error, Result},
 };
 
 /// BGRA, clamping to the edge and pictures of any size are all in the core of it.
@@ -163,7 +163,7 @@ impl Renderer {
         };
         let text = text.unwrap_or_default();
         if version(&text).is_none_or(|found| found < MIN_VERSION) {
-            return Err(Error::new(E_FAIL, format!("OpenGL \"{text}\" is too old")));
+            return Err(Error::new(format!("OpenGL \"{text}\" is too old")));
         }
         // SAFETY: this state belongs only to our context and never changes between frames.
         unsafe {

@@ -10,7 +10,7 @@ use std::{
 
 use windows::{
     Win32::{Foundation::LUID, Graphics::Direct3D9::*},
-    core::{Error, Interface, Result},
+    core::Interface,
 };
 
 use super::{
@@ -19,6 +19,7 @@ use super::{
     renderer::number,
     scene::{LAYERS, Scene, UI},
 };
+use crate::error::{Error, Result};
 use state::Saved;
 
 /// All we have on one device.
@@ -150,5 +151,5 @@ fn adapter(device: &IDirect3DDevice9) -> Result<u64> {
 }
 
 fn lost(error: &Error) -> bool {
-    matches!(error.code().0 as u32, 0x8876_0868 | 0x8876_0869 | 0x8876_0870 | 0x8876_0874)
+    error.code().is_some_and(|code| matches!(code.0 as u32, 0x8876_0868 | 0x8876_0869 | 0x8876_0870 | 0x8876_0874))
 }

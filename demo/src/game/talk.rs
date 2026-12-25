@@ -107,8 +107,9 @@ fn report() {
         ShowCursor(true);
         (written, GetKeyState(HELD.into()) < 0, ShowCursor(false))
     };
-    let raw: Vec<String> =
-        devices.iter().take(written as usize).map(|device| format!("{}:{:x}", device.usUsage, device.dwFlags.0)).collect();
+    // Wine tells of this one, Windows does not.
+    let flags = |device: &RAWINPUTDEVICE| device.dwFlags.0 & !RIDEV_DEVNOTIFY.0;
+    let raw: Vec<String> = devices.iter().take(written as usize).map(|device| format!("{}:{:x}", device.usUsage, flags(device))).collect();
     println!("state raw {} held {down} shown {shown} notified {}", raw.join(","), NOTIFIED.swap(false, Relaxed));
 }
 

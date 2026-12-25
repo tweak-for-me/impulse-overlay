@@ -24,7 +24,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, ERROR_INVALID_THREAD_ID, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{ERROR_INVALID_THREAD_ID, HWND, LPARAM, LRESULT, WPARAM},
         System::Threading::GetCurrentThreadId,
         UI::WindowsAndMessaging::{
             CallNextHookEx, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, HHOOK, IsWindow, MSG,
@@ -32,10 +32,11 @@ use windows::{
             WH_GETMESSAGE, WM_INPUT, WM_KEYDOWN, WM_NULL, WM_SYSKEYDOWN,
         },
     },
-    core::{Error, Result, w},
+    core::w,
 };
 
 use crate::{
+    error::{Error, Result},
     link::{Attach, Link, Wake},
     process::detour,
 };
@@ -155,7 +156,7 @@ fn open_on(surface: HWND, link: &Arc<Link>) -> Result<()> {
         let root = GetAncestor(surface, GA_ROOT);
         let thread = GetWindowThreadProcessId(root, None);
         if thread == 0 {
-            return Err(Error::new(E_FAIL, "no window"));
+            return Err(Error::new("no window"));
         }
         let mut slot = session();
         let hook = SetWindowsHookExW(WH_GETMESSAGE, Some(on_message), None, thread)?;

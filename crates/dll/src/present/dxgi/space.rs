@@ -107,7 +107,7 @@ mod tests {
     use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
 
     #[test]
-    fn late_attach_does_not_assume_that_ten_bits_mean_pq() -> windows::core::Result<()> {
+    fn late_attach_does_not_assume_that_ten_bits_mean_pq() -> crate::error::Result<()> {
         let probe = d3d11_chain()?.cast::<IDXGISwapChain3>()?;
         let chain = d3d11_chain()?.cast::<IDXGISwapChain3>()?;
         let format = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_change_belongs_to_one_chain_only() -> windows::core::Result<()> {
+    fn an_accepted_change_belongs_to_one_chain_only() -> crate::error::Result<()> {
         unsafe extern "system" fn accept_except_linear(_: *mut c_void, value: DXGI_COLOR_SPACE_TYPE) -> HRESULT {
             if value == LINEAR { E_INVALIDARG } else { S_OK }
         }

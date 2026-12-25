@@ -8,9 +8,9 @@ mod retirement;
 use std::cell::Cell;
 
 use ash::vk;
-use windows::{Win32::Foundation::HWND, core::Result};
+use windows::Win32::Foundation::HWND;
 
-use crate::process::driver::Driver;
+use crate::{error::Result, process::driver::Driver};
 pub use renderer::Renderer;
 
 /// One of the game's swap chains.

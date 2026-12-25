@@ -1,10 +1,10 @@
-//! A window's client area as DWM shows it, whatever covers it.
+//! A window's client area as DWM shows it, whatever covers it. Under Wine as the screen does.
 
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
     },
     Storage::Xps::{PRINT_WINDOW_FLAGS, PW_CLIENTONLY, PrintWindow},
     UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT},
@@ -33,7 +33,13 @@ impl Shot {
             let memory = CreateCompatibleDC(Some(screen));
             let bitmap = CreateCompatibleBitmap(screen, width, height);
             let before = SelectObject(memory, bitmap.into());
-            let printed = PrintWindow(window, memory, PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT));
+            let taken = if gpu::wine() {
+                let mut corner = POINT::default();
+                let _ = ClientToScreen(window, &mut corner);
+                BitBlt(memory, 0, 0, width, height, Some(screen), corner.x, corner.y, SRCCOPY)
+            } else {
+                PrintWindow(window, memory, PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT)).ok()
+            };
             SelectObject(memory, before);
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -49,7 +55,7 @@ impl Shot {
             let _ = DeleteObject(bitmap.into());
             let _ = DeleteDC(memory);
             ReleaseDC(None, screen);
-            printed.ok()?;
+            taken?;
             Ok(Self { pixels, width, height })
         }
     }

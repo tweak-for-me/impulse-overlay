@@ -15,7 +15,7 @@ use windows::{
         Foundation::{E_FAIL, HWND},
         Graphics::Direct3D9::*,
     },
-    core::{HRESULT, Interface, Result},
+    core::{HRESULT, Interface},
 };
 
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
         Frame, Source, Target,
         d3d9::{Cache, Image},
     },
+    error::Result,
     overlay,
     process::{
         detour::{enable, put_before, put_behind},

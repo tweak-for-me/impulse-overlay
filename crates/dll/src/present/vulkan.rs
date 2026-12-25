@@ -11,13 +11,14 @@ use std::{
 };
 
 use ash::vk::{self, Handle};
-use windows::{Win32::Foundation::HWND, core::Result};
+use windows::Win32::Foundation::HWND;
 
 use crate::{
     draw::{
         Source, Target,
         vulkan::{Chain, Image},
     },
+    error::Result,
     overlay,
     process::{
         detour::{enable, put_before},

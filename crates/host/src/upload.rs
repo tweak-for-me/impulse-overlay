@@ -120,6 +120,9 @@ impl Uploads {
         let (next, gpu) = images.map_or((next, None), |(picture, images)| (picture, Some(images)));
         let mapping = Mapping::new(id, next)?;
         mapping.view().set_generation(generation);
+        if let Some(images) = &gpu {
+            images.tell(mapping.view());
+        }
         Ok(Surface { target, generation, gpu, mapping, patches: damage::full(size), missed: 0 })
     }
 

@@ -13,7 +13,7 @@ use overlay_host::InputEvent;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{
-        PostMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+        PostMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
         WM_POINTERUP, WM_POINTERUPDATE, WM_POINTERWHEEL, WM_RBUTTONUP,
     },
 };
@@ -62,13 +62,14 @@ pub fn run() -> Result<()> {
     game.is(HOSTS)?;
     game.post(WM_KEYDOWN, talk::HELD.into(), REPEAT)?;
     game.post(WM_KEYDOWN, ESCAPE, 0)?;
-    game.post(WM_LBUTTONDOWN, 1, 50 << 16 | 100)?;
-    game.post(WM_LBUTTONUP, 0, 50 << 16 | 100)?;
+    // The release of a button the user holds right now is the game's: the least likely one.
+    game.post(WM_MBUTTONDOWN, 0x10, 50 << 16 | 100)?;
+    game.post(WM_MBUTTONUP, 0, 50 << 16 | 100)?;
     let event = |message, wparam, lparam| InputEvent { message, wparam, lparam };
     let expected = [
         event(WM_KEYDOWN, ESCAPE as u64, 0),
-        event(WM_LBUTTONDOWN, 1, 50 << 16 | 100),
-        event(WM_LBUTTONUP, 0, 50 << 16 | 100),
+        event(WM_MBUTTONDOWN, 0x10, 50 << 16 | 100),
+        event(WM_MBUTTONUP, 0, 50 << 16 | 100),
         event(WM_CHAR, ESCAPE as u64, 0),
     ];
     let mut events = Vec::new();

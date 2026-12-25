@@ -1,6 +1,7 @@
 //! The DLL a game loads: it draws the host's picture into the game's own frame.
 
 mod draw;
+mod error;
 mod input;
 mod link;
 mod overlay;

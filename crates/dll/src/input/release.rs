@@ -6,26 +6,26 @@ use std::{
     sync::{Mutex, OnceLock, PoisonError},
 };
 
-use windows::{
-    Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, SetLastError, WPARAM},
-        System::Threading::GetCurrentThreadId,
-        UI::{
-            Input::{
-                KeyboardAndMouse::{
-                    GetFocus, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
-                    VK_RMENU, VK_RSHIFT, VK_SHIFT,
-                },
-                RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE, RID_HEADER,
-                RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+use windows::Win32::{
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, SetLastError, WPARAM},
+    System::Threading::GetCurrentThreadId,
+    UI::{
+        Input::{
+            KeyboardAndMouse::{
+                GetFocus, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU,
+                VK_RSHIFT, VK_SHIFT,
             },
-            WindowsAndMessaging::{PostMessageW, RI_KEY_BREAK, RI_KEY_E0, WM_INPUT, WM_KEYUP, WM_SYSKEYUP},
+            RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE, RID_HEADER, RIM_TYPEKEYBOARD,
+            RIM_TYPEMOUSE,
         },
+        WindowsAndMessaging::{PostMessageW, RI_KEY_BREAK, RI_KEY_E0, WM_INPUT, WM_KEYUP, WM_SYSKEYUP},
     },
-    core::Result,
 };
 
-use crate::process::{detour::detour, memory};
+use crate::{
+    error::Result,
+    process::{detour::detour, memory},
+};
 
 struct Pending {
     thread: u32,

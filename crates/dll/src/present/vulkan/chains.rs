@@ -8,14 +8,18 @@ use std::{
 use ash::vk;
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, RECT},
         System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible},
     },
-    core::{BOOL, Error, Result},
+    core::BOOL,
 };
 
-use crate::{draw::vulkan::Chain, process::driver::Driver};
+use crate::{
+    draw::vulkan::Chain,
+    error::{Error, Result},
+    process::driver::Driver,
+};
 
 static CHAINS: Mutex<Vec<Known>> = Mutex::new(Vec::new());
 
@@ -77,7 +81,7 @@ pub fn target(chain: vk::SwapchainKHR) -> Option<Chain> {
 pub fn signal(driver: &Driver, chain: &Chain, index: u32) -> Result<vk::Semaphore> {
     let mut chains = chains();
     let known = chains.iter_mut().find(|known| known.chain.chain == chain.chain);
-    let known = known.ok_or_else(|| Error::new(E_FAIL, "the swap chain is gone"))?;
+    let known = known.ok_or_else(|| Error::new("the swap chain is gone"))?;
     if let Some(&(_, signal)) = known.signals.iter().find(|(image, _)| *image == index) {
         return Ok(signal);
     }

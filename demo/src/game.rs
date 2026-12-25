@@ -201,6 +201,8 @@ fn window(size: (u32, u32), title: &HSTRING) -> Result<HWND> {
     // Windows clamps a resizable frame to the desktop. Vulkan needs the exact load extent.
     let (style, (width, height)) =
         if size.0 > SIZES[0].0 { (WS_POPUP, (size.0 as i32, size.1 as i32)) } else { (WS_OVERLAPPEDWINDOW, outer(size)?) };
+    // The small one beside the others: under Wine a picture shows what lies above.
+    let left = if size == SIDE { 1000 } else { 60 };
     let name = w!("impulse-overlay-test");
     // SAFETY: the class and the title live through the calls.
     unsafe {
@@ -212,7 +214,7 @@ fn window(size: (u32, u32), title: &HSTRING) -> Result<HWND> {
             lpszClassName: name,
             ..Default::default()
         });
-        let window = CreateWindowExW(WS_EX_NOACTIVATE, name, title, style, 60, 60, width, height, None, None, Some(instance), None)?;
+        let window = CreateWindowExW(WS_EX_NOACTIVATE, name, title, style, left, 60, width, height, None, None, Some(instance), None)?;
         SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, width, height, SWP_NOMOVE | SWP_NOACTIVATE)?;
         let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
         Ok(window)
