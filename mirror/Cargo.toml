@@ -1,0 +1,43 @@
+[workspace]
+
+[package]
+name = "mirror"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+demo = { path = "../demo" }
+gpui-kit = "=1.0.0"
+overlay-host = { path = "../crates/host" }
+raw-window-handle = "0.6"
+tweak-ui = { path = "../../tweak-ui/ui" }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+gpui_renderer_d3d11 = "0.3"
+overlay-window = { path = "../crates/window" }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dxgi_Common"] }
+
+[patch.crates-io]
+gpui = { path = "../../tweak-ui/vendor/gpui/crates/gpui" }
+gpui_platform = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform" }
+gpui_platform_web = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform_web" }
+gpui_platform_windows = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform_windows" }
+gpui_renderer_wgpu = { path = "../../tweak-ui/vendor/gpui/crates/gpui_renderer_wgpu" }
+gpui_util = { path = "../../tweak-ui/vendor/gpui/crates/gpui_util" }
+gpui_shared_string = { path = "../../tweak-ui/vendor/gpui/crates/gpui_shared_string" }
+gpui_http_client = { path = "../../tweak-ui/vendor/gpui/crates/http_client" }
+gpui-macros = { path = "../../tweak-ui/vendor/gpui/crates/gpui_macros" }
+
+gpui_refineable = { path = "../../tweak-ui/vendor/gpui/crates/refineable" }
+gpui_platform_apple = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform_apple" }
+gpui_platform_ios = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform_ios" }
+gpui_platform_linux = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform_linux" }
+gpui_platform_macos = { path = "../../tweak-ui/vendor/gpui/crates/gpui_platform_macos" }
+gpui_renderer_d3d11 = { path = "../../tweak-ui/vendor/gpui/crates/gpui_renderer_d3d11" }
+gpui_scheduler = { path = "../../tweak-ui/vendor/gpui/crates/gpui_scheduler" }
+gpui_sum_tree = { path = "../../tweak-ui/vendor/gpui/crates/sum_tree" }
+
+[profile.dev]
+debug = 0

@@ -1,0 +1,5 @@
+/target
+/mirror/target
+/mirror/Cargo.lock
+/capture
+/notes

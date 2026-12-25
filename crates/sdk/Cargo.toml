@@ -1,0 +1,32 @@
+[package]
+name = "overlay-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["inside", "over", "inject"]
+# In the game's own frames, by the DLL of `overlay-dll`.
+inside = ["dep:overlay-host"]
+# In a window over the game's, nothing in the game.
+over = ["dep:overlay-window"]
+# Brings the DLL into the game. Without it the app does.
+inject = ["inside", "dep:overlay-inject"]
+
+[dependencies]
+gpu.workspace = true
+overlay-host = { workspace = true, optional = true }
+overlay-inject = { workspace = true, optional = true }
+overlay-window = { workspace = true, optional = true }
+types.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D11",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }

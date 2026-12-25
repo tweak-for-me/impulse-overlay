@@ -1,0 +1,64 @@
+//! Compiles the shaders, so that no game loads a compiler for us: `quad.hlsl` for Direct3D, `quad.wgsl` for Vulkan.
+#![allow(clippy::expect_used, reason = "a build that fails says why")]
+
+use std::{env, fs, path::Path};
+
+use windows::{
+    Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
+    core::PCSTR,
+};
+
+fn main() {
+    let out = env::var("OUT_DIR").expect("OUT_DIR");
+    let out = Path::new(&out);
+    direct3d(out);
+    vulkan(out);
+}
+
+fn shader(name: &str) -> Vec<u8> {
+    let path = format!("src/draw/{name}");
+    println!("cargo:rerun-if-changed={path}");
+    fs::read(&path).expect(name)
+}
+
+fn vulkan(out: &Path) {
+    use naga::{back::spv, front::wgsl, valid};
+    let source = String::from_utf8(shader("quad.wgsl")).expect("text");
+    let module = wgsl::parse_str(&source).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::IMMEDIATES);
+    let info = validator.validate(&module).expect("a valid quad.wgsl");
+    let words = spv::write_vec(&module, &info, &spv::Options { lang_version: (1, 0), ..Default::default() }, None).expect("SPIR-V");
+    fs::write(out.join("quad.spv"), words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>()).expect("write");
+}
+
+fn direct3d(out: &Path) {
+    let source = shader("quad.hlsl");
+    for (entry, target) in [(c"vertex", c"vs_5_0"), (c"pixel", c"ps_5_0")] {
+        let (mut code, mut errors) = (None, None);
+        // SAFETY: the pointers are to live data for the length of the call.
+        let result = unsafe {
+            D3DCompile(
+                source.as_ptr().cast(),
+                source.len(),
+                PCSTR::null(),
+                None,
+                None,
+                PCSTR(entry.as_ptr().cast()),
+                PCSTR(target.as_ptr().cast()),
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        // SAFETY: a blob's pointer and size describe its own memory.
+        let bytes = |blob: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe {
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec()
+        };
+        if result.is_err() {
+            panic!("quad.hlsl: {}", errors.as_ref().map(|blob| String::from_utf8_lossy(&bytes(blob)).into_owned()).unwrap_or_default());
+        }
+        let name = format!("{}.dxbc", entry.to_str().expect("ascii"));
+        fs::write(out.join(name), bytes(code.as_ref().expect("code"))).expect("write");
+    }
+}

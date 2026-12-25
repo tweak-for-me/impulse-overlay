@@ -1,0 +1,157 @@
+//! In the game's frames, through the DLL.
+
+#[cfg(feature = "inject")]
+use std::path::PathBuf;
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use overlay_host::{Host, Options};
+use types::{Error, InputEvent, Layer};
+use windows::{Win32::Graphics::Direct3D11::ID3D11Device, core::PCWSTR};
+
+use crate::{
+    Result,
+    serve::{Frame, Way},
+};
+
+/// The game lets go of the overlay before in less.
+const LINK_WITHIN: Duration = Duration::from_secs(2);
+const LINK_EVERY: Duration = Duration::from_millis(50);
+/// The DLL gives the input back after a second without a beat.
+const BEAT: Duration = Duration::from_millis(250);
+
+type Load = Box<dyn FnOnce() -> Result<()> + Send>;
+/// The name it has in the game, and what brings it there.
+type Ready = (String, Load);
+
+/// `impulse_overlay.dll` of `overlay-dll`, built of the same sources as the app.
+pub struct Dll(Box<dyn FnOnce(u32) -> Result<Ready> + Send>);
+
+impl Dll {
+    /// For 64-bit games. Loads it unless the game has it. A copy, where its folder lets us make one: the game holds the file until it
+    /// ends.
+    #[cfg(feature = "inject")]
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        Self(Box::new(move |pid| {
+            if !overlay_inject::is_x64(pid)? {
+                return Err(Error::Unsupported("a 32-bit game".into()).into());
+            }
+            file(pid, path)
+        }))
+    }
+
+    /// For 32-bit games: the same DLL, built for `i686-pc-windows-msvc`.
+    #[cfg(feature = "inject")]
+    pub fn or_x86(self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        Self(Box::new(move |pid| if overlay_inject::is_x64(pid)? { (self.0)(pid) } else { file(pid, path) }))
+    }
+
+    /// For an app with a loader of its own, which runs on the overlay's thread once the game is this overlay's alone. `name`: the
+    /// DLL's file name in the game.
+    pub fn by<E>(name: impl Into<String>, load: impl FnOnce() -> std::result::Result<(), E> + Send + 'static) -> Self
+    where
+        E: Into<Box<dyn std::error::Error>>,
+    {
+        let name = name.into();
+        let load = || load().map_err(Into::into);
+        Self(Box::new(|_| Ok((name, Box::new(load) as Load))))
+    }
+}
+
+#[cfg(feature = "inject")]
+fn file(pid: u32, path: PathBuf) -> Result<Ready> {
+    let dll = match overlay_inject::copy(&path) {
+        Err(_) if path.is_file() => path,
+        copy => copy?,
+    };
+    let name = dll.file_name().ok_or("the DLL has no name")?.to_string_lossy().into_owned();
+    let known = name.clone();
+    let load = move || if overlay_inject::has_module(pid, &known)? { Ok(()) } else { overlay_inject::load(pid, &dll) };
+    Ok((name, Box::new(load)))
+}
+
+pub struct Inside {
+    host: Host,
+    taking: bool,
+    /// The first GPU, for a game that does not say which one it is on.
+    first: u64,
+}
+
+impl Inside {
+    pub fn open(pid: u32, Dll(dll): Dll, alive: &dyn Fn() -> Result<bool>) -> Result<Option<Self>> {
+        let (name, load) = dll(pid)?;
+        let first = gpu::id_of(&gpu::adapter(0)?)?;
+        let started = Instant::now();
+        while alive()? {
+            match Host::with_options(pid, &name, Options::default()) {
+                Ok(host) => {
+                    // Only now: a game another host draws in gets no DLL.
+                    load()?;
+                    return Ok(Some(Self { host, taking: false, first }));
+                }
+                Err(error) if error.downcast_ref() != Some(&Error::Busy) || started.elapsed() > LINK_WITHIN => return Err(error),
+                Err(_) => sleep(LINK_EVERY),
+            }
+        }
+        Ok(None)
+    }
+
+    fn beat(&self) {
+        if self.taking {
+            self.host.beat();
+        }
+    }
+}
+
+impl Way for Inside {
+    /// The DLL takes it again by itself, as when the game has a new window.
+    const LOSES: bool = false;
+
+    fn waker(&self) -> Box<dyn Fn() + Send> {
+        let waker = self.host.waker();
+        Box::new(move || waker.wake())
+    }
+
+    fn frame(&self) -> Result<Option<Frame>> {
+        let adapter = |known| if known == 0 { self.first } else { known };
+        Ok(self.host.game()?.map(|game| Frame { size: (game.width, game.height), adapter: adapter(game.adapter) }))
+    }
+
+    /// The renderer takes the newest picture with each frame of the game.
+    fn pace(&self) {}
+
+    fn device(&mut self) -> Result<&ID3D11Device> {
+        self.host.layers_device()
+    }
+
+    fn show(&mut self, layers: &[Layer], fresh: bool) -> Result<bool> {
+        self.beat();
+        self.host.show_layers(layers, fresh)
+    }
+
+    fn take_input(&mut self, take: bool) -> Result<()> {
+        self.taking = take;
+        self.host.take_devices(take, take)
+    }
+
+    fn has_input(&self) -> bool {
+        self.host.has_input()
+    }
+
+    fn cursor(&self, shape: PCWSTR) -> Result<()> {
+        self.host.cursor(shape)
+    }
+
+    fn input(&self) -> Option<InputEvent> {
+        self.host.input()
+    }
+
+    fn wait(&mut self, limit: Duration) {
+        self.beat();
+        self.host.wait_for_input(if self.taking { limit.min(BEAT) } else { limit });
+    }
+}
