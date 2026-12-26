@@ -1,0 +1,43 @@
+name: Release
+
+# A tag v1.2.3 publishes a release, v1.2.3-pre a pre-release, with the notes from CHANGELOG.md.
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the tag and take its notes
+        shell: pwsh
+        run: ./scripts/release-notes.ps1 -Tag $env:GITHUB_REF_NAME -Output release-notes.md
+
+      # The other tests need a GPU or a desktop.
+      - name: Test
+        run: cargo test --quiet -p overlay-protocol -p overlay-camera -p overlay-types
+
+      - name: Build
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked -p overlay-dll --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked -p overlay-dll --target i686-pc-windows-msvc
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $flags = @('--latest')
+          if ($tag.Contains('-')) { $flags = @('--prerelease', '--latest=false') }
+          Copy-Item target/x86_64-pc-windows-msvc/release/impulse_overlay.dll impulse_overlay.dll
+          Copy-Item target/i686-pc-windows-msvc/release/impulse_overlay.dll impulse_overlay32.dll
+          gh release create $tag impulse_overlay.dll impulse_overlay32.dll --verify-tag --title $tag --notes-file release-notes.md @flags

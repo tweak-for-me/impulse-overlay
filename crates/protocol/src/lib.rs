@@ -18,7 +18,7 @@ pub use timing::{Publication, Sample, Timings};
 pub use types::InputEvent;
 pub use world::{MAX_MARKS, Mark, Sprite, World, WorldCopy};
 
-/// Before the first release, build the host and DLL together.
+/// Goes up with every change a host or a DLL of an older release cannot read.
 pub const VERSION: u32 = 1;
 
 /// Textures of a surface, painted in turn. With three, a game that queues frames got a new picture only in every other one.
