@@ -18,8 +18,15 @@ pub use timing::{Publication, Sample, Timings};
 pub use types::InputEvent;
 pub use world::{MAX_MARKS, Mark, Sprite, World, WorldCopy};
 
-/// Goes up with every change a host or a DLL of an older release cannot read.
-pub const VERSION: u32 = 1;
+/// The release line, `major.minor`: a host and a DLL of one line understand each other, whatever their patches.
+pub const VERSION: u32 = number(env!("CARGO_PKG_VERSION_MAJOR")) * 1000 + number(env!("CARGO_PKG_VERSION_MINOR"));
+
+const fn number(text: &str) -> u32 {
+    match u32::from_str_radix(text, 10) {
+        Ok(number) => number,
+        Err(_) => panic!("a crate's version is numbers"),
+    }
+}
 
 /// Textures of a surface, painted in turn. With three, a game that queues frames got a new picture only in every other one.
 pub const SLOTS: u64 = 6;

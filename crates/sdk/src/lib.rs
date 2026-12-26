@@ -43,4 +43,7 @@ pub use types::{Error, Fence, InputEvent, Rect, Shared};
 #[cfg(not(any(feature = "inside", feature = "over")))]
 compile_error!("overlay-sdk needs one of its features `inside` and `over` to show anything");
 
+/// The release this is of. Any DLL with the same first two numbers works with it.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
