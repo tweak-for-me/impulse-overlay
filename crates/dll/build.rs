@@ -5,8 +5,11 @@
 use std::{env, fs, path::Path};
 
 use windows::{
-    Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
-    core::PCSTR,
+    Win32::Graphics::Direct3D::{
+        D3D_SHADER_MACRO,
+        Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
+    },
+    core::{PCSTR, s},
 };
 
 fn main() {
@@ -47,7 +50,12 @@ fn vulkan(out: &Path) {
 
 fn direct3d(out: &Path) {
     let source = shader("quad.hlsl");
-    for (entry, target) in [(c"vertex", c"vs_5_0"), (c"pixel", c"ps_5_0")] {
+    // A root signature is for Direct3D 12 and its shader model alone.
+    let rooted = [D3D_SHADER_MACRO { Name: s!("ROOTED"), Definition: s!("1") }, D3D_SHADER_MACRO::default()];
+    let plain = [D3D_SHADER_MACRO::default()];
+    let models =
+        [(c"vertex", c"vs_5_0", &rooted[..]), (c"pixel", c"ps_5_0", &plain), (c"vertex", c"vs_4_0", &plain), (c"pixel", c"ps_4_0", &plain)];
+    for (entry, target, macros) in models {
         let (mut code, mut errors) = (None, None);
         // SAFETY: the pointers are to live data for the length of the call.
         let result = unsafe {
@@ -55,7 +63,7 @@ fn direct3d(out: &Path) {
                 source.as_ptr().cast(),
                 source.len(),
                 PCSTR::null(),
-                None,
+                Some(macros.as_ptr()),
                 None,
                 PCSTR(entry.as_ptr().cast()),
                 PCSTR(target.as_ptr().cast()),
@@ -72,7 +80,7 @@ fn direct3d(out: &Path) {
         if result.is_err() {
             panic!("quad.hlsl: {}", errors.as_ref().map(|blob| String::from_utf8_lossy(&bytes(blob)).into_owned()).unwrap_or_default());
         }
-        let name = format!("{}.dxbc", entry.to_str().expect("ascii"));
+        let name = format!("{}.dxbc", target.to_str().expect("ascii"));
         fs::write(out.join(name), bytes(code.as_ref().expect("code"))).expect("write");
     }
 }

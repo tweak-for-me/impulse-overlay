@@ -13,7 +13,9 @@ struct Corner {
 };
 
 // Both rectangles: left, top, width, height. `place` in clip space, `part` of the picture.
+#ifdef ROOTED
 [RootSignature(ROOT)]
+#endif
 Corner vertex(float4 place : PLACE, float4 part : PART, uint id : SV_VertexID) {
     float2 at = float2(id & 1, id >> 1);
     Corner corner;

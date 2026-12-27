@@ -1,28 +1,57 @@
 //! Read back the production pixel shader on WARP, even on a desktop without an HDR display.
 
+use std::ffi::c_void;
+
 use super::*;
 use windows::Win32::{
     Foundation::HMODULE,
-    Graphics::{Direct3D::D3D_DRIVER_TYPE_WARP, Dxgi::Common::DXGI_SAMPLE_DESC},
+    Graphics::{Direct3D::*, Dxgi::Common::DXGI_SAMPLE_DESC},
+    System::LibraryLoader::{GetProcAddress, LoadLibraryW},
 };
+use windows::core::{HRESULT, IUnknown, s, w};
 
 #[test]
 fn paper_white_and_premultiplied_alpha() -> Result<()> {
-    paint(D3D11_CREATE_DEVICE_FLAG(0))
+    paint(&device(D3D11_CREATE_DEVICE_FLAG(0), None)?)
 }
 
 #[test]
 fn a_game_that_promised_one_thread_is_drawn_into() -> Result<()> {
-    paint(D3D11_CREATE_DEVICE_SINGLETHREADED)
+    paint(&device(D3D11_CREATE_DEVICE_SINGLETHREADED, None)?)
 }
 
-fn paint(flags: D3D11_CREATE_DEVICE_FLAG) -> Result<()> {
-    let mut device = None;
-    // SAFETY: private software device, single-sampled textures of one row and four pixels.
+#[test]
+fn a_device_of_level_10_is_drawn_into() -> Result<()> {
+    paint(&device(D3D11_CREATE_DEVICE_FLAG(0), Some(&[D3D_FEATURE_LEVEL_10_0]))?)
+}
+
+#[test]
+fn a_direct3d_10_game_is_drawn_into() -> Result<()> {
+    type Create = unsafe extern "system" fn(*mut c_void, i32, HMODULE, u32, D3D_FEATURE_LEVEL, u32, *mut *mut c_void) -> HRESULT;
+    const WARP: i32 = 5;
+    const SDK: u32 = 0x20;
+    let mut device: Option<IUnknown> = None;
+    // SAFETY: the function has the type its name says.
     unsafe {
-        D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
-        let device = device.ok_or_else(Error::empty)?;
-        let mut renderer = Renderer::new(device.clone())?;
+        let module = LoadLibraryW(w!("d3d10_1.dll"))?;
+        let create: Create = std::mem::transmute(GetProcAddress(module, s!("D3D10CreateDevice1")).ok_or_else(Error::from_thread)?);
+        let (null, level) = (std::ptr::null_mut(), D3D_FEATURE_LEVEL_10_0);
+        create(null, WARP, HMODULE::default(), 0, level, SDK, (&raw mut device).cast()).ok()?;
+    }
+    paint(&device.ok_or_else(Error::empty)?.cast()?)
+}
+
+fn device(flags: D3D11_CREATE_DEVICE_FLAG, levels: Option<&[D3D_FEATURE_LEVEL]>) -> Result<ID3D11Device> {
+    let (kind, none, mut device) = (D3D_DRIVER_TYPE_WARP, HMODULE::default(), None);
+    // SAFETY: a private software device.
+    unsafe { D3D11CreateDevice(None, kind, none, flags, levels, D3D11_SDK_VERSION, Some(&mut device), None, None)? };
+    device.ok_or_else(Error::empty)
+}
+
+fn paint(device: &ID3D11Device) -> Result<()> {
+    // SAFETY: single-sampled textures of one row and four pixels.
+    unsafe {
+        let renderer = Renderer::new(device.clone())?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: 4,
             Height: 1,
@@ -46,22 +75,23 @@ fn paint(flags: D3D11_CREATE_DEVICE_FLAG) -> Result<()> {
         let view = view.ok_or_else(Error::empty)?;
         let pixels = [[1f32; 4], [0.25, 0.25, 0.25, 0.5], [0.; 4], [1., 0., 0., 1.]];
         let context = renderer.context.clone();
-        context.UpdateSubresource(&input, 0, None, pixels.as_ptr().cast(), 64, 0);
+        // The game's own state may be of Direct3D 10: nothing is copied there.
+        renderer.in_own_state(|context| context.UpdateSubresource(&input, 0, None, pixels.as_ptr().cast(), 64, 0));
         let mut data = D3D11_MAPPED_SUBRESOURCE::default();
         context.Map(&renderer.quads, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut data))?;
         data.pData.cast::<Quad>().write(Quad { place: [-1., 1., 2., 2.], part: [0., 0., 1., 1.] });
         context.Unmap(&renderer.quads, 0);
         let mut draw = |transfer, white: f32| -> Result<[[f32; 4]; 4]> {
-            renderer.colour(Output([transfer, white.to_bits(), 0, 0]));
             renderer.in_own_state(|context| {
+                renderer.colour(Output([transfer, white.to_bits(), 0, 0]));
                 context.ClearRenderTargetView(&view, &[0.; 4]);
                 context.OMSetRenderTargets(Some(&[Some(view.clone())]), None);
                 context.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: 4., Height: 1., MaxDepth: 1., ..Default::default() }]));
                 context.PSSetShaderResources(0, Some(&[picture.clone()]));
                 context.DrawInstanced(4, 1, 0, 0);
                 context.OMSetRenderTargets(None, None);
+                context.CopyResource(&staging, &target);
             });
-            context.CopyResource(&staging, &target);
             context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
             let result = data.pData.cast::<[[f32; 4]; 4]>().read_unaligned();
             context.Unmap(&staging, 0);

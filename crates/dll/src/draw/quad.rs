@@ -5,8 +5,12 @@ use std::mem::offset_of;
 use protocol::{MAX_MARKS, MAX_REGIONS};
 use windows::core::{PCSTR, s};
 
-pub static VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vertex.dxbc"));
-pub static PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pixel.dxbc"));
+/// For Direct3D 12.
+pub static VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vs_5_0.dxbc"));
+pub static PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ps_5_0.dxbc"));
+/// For Direct3D 11: a game may ask for a device of level 10, and one of Direct3D 10 has no other.
+pub static VERTEX_10: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vs_4_0.dxbc"));
+pub static PIXEL_10: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ps_4_0.dxbc"));
 
 /// The host's UI and every mark.
 pub const MAX_QUADS: usize = MAX_MARKS + MAX_REGIONS;

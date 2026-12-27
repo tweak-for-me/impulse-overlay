@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
+
 use windows::{
     Win32::Graphics::{
         Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
@@ -15,7 +17,7 @@ use windows::{
 use super::{
     hdr::Output,
     pixels::Reads,
-    quad::{INPUTS, MAX_QUADS, PIXEL, Quad, VERTEX},
+    quad::{INPUTS, MAX_QUADS, PIXEL_10, Quad, VERTEX_10},
     scene::{Batch, LAYERS, Scene, plain, texture_names},
 };
 use crate::error::{Error, Result};
@@ -30,7 +32,7 @@ pub struct Renderer {
     state: ID3DDeviceContextState,
     quads: ID3D11Buffer,
     output: ID3D11Buffer,
-    last: Option<Output>,
+    last: Cell<Option<Output>>,
     surfaces: [Option<Surface>; LAYERS],
     reads: Reads<u64>,
     events: Vec<ID3D11Query>,
@@ -81,7 +83,7 @@ impl Renderer {
                 lock,
                 quads,
                 output,
-                last: None,
+                last: Cell::new(None),
                 surfaces: [None, None],
                 reads: Reads::default(),
                 events,
@@ -151,7 +153,6 @@ impl Renderer {
         }
         // SAFETY: live objects of one device, on the thread that presents, which owns the context; the buffer holds `MAX_QUADS`.
         unsafe {
-            self.colour(scene.output);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(&self.quads, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
             std::ptr::copy_nonoverlapping(scene.quads.as_ptr(), mapped.pData.cast(), scene.quads.len().min(MAX_QUADS));
@@ -168,6 +169,7 @@ impl Renderer {
             self.device.CreateRenderTargetView(&buffer, Some(&view), Some(&mut target))?;
             let (width, height) = (desc.BufferDesc.Width as f32, desc.BufferDesc.Height as f32);
             self.in_own_state(|context| {
+                self.colour(scene.output);
                 context.OMSetRenderTargets(Some(&[target]), None);
                 context.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: width, Height: height, MaxDepth: 1.0, ..Default::default() }]));
                 for batch in &scene.batches {
@@ -186,11 +188,11 @@ impl Renderer {
         Ok(true)
     }
 
-    fn colour(&mut self, output: Output) {
-        if self.last != Some(output) {
+    /// In our own state: under a predicate of the game's nothing is copied.
+    fn colour(&self, output: Output) {
+        if self.last.replace(Some(output)) != Some(output) {
             // SAFETY: one complete register, copied by the context.
             unsafe { self.context.UpdateSubresource(&self.output, 0, None, output.0.as_ptr().cast(), 0, 0) };
-            self.last = Some(output);
         }
     }
 
@@ -253,9 +255,9 @@ impl Renderer {
         let raster_desc = D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, ..Default::default() };
         // SAFETY: the descriptions and the code live through the calls.
         unsafe {
-            self.device.CreateInputLayout(&INPUTS.map(input), VERTEX, Some(&mut layout))?;
-            self.device.CreateVertexShader(VERTEX, None, Some(&mut vertex))?;
-            self.device.CreatePixelShader(PIXEL, None, Some(&mut pixel))?;
+            self.device.CreateInputLayout(&INPUTS.map(input), VERTEX_10, Some(&mut layout))?;
+            self.device.CreateVertexShader(VERTEX_10, None, Some(&mut vertex))?;
+            self.device.CreatePixelShader(PIXEL_10, None, Some(&mut pixel))?;
             self.device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
             self.device.CreateBlendState(&blend_desc, Some(&mut blend))?;
             self.device.CreateRasterizerState(&raster_desc, Some(&mut rasterizer))?;
