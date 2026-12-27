@@ -91,6 +91,7 @@ pub fn silent() -> bool {
 pub fn serve(link: &Arc<Link>, attach: &Attach, window: impl Fn() -> isize, idle: impl Fn()) {
     let input = &link.block().input;
     let (mut beat, mut heard) = (0, Instant::now());
+    let (mut frames, mut shown) = (0, heard);
     let mut checked = heard;
     loop {
         let wake = attach.wait_beside(link, Some(CHECK.saturating_sub(checked.elapsed())));
@@ -105,8 +106,13 @@ pub fn serve(link: &Arc<Link>, attach: &Attach, window: impl Fn() -> isize, idle
         if wake == Wake::Called || now != beat {
             (beat, heard) = (now, Instant::now());
         }
+        let now = link.block().presents.load(Relaxed);
+        if now != frames {
+            (frames, shown) = (now, Instant::now());
+        }
         let request = input.wanted.load(Acquire);
-        let wanted = request & protocol::Input::KEYS != 0;
+        // With no frames caught, as when frame generation takes them another way, the user sees nothing to use.
+        let wanted = request & protocol::Input::KEYS != 0 && shown.elapsed() <= SILENCE;
         let silent = wanted && heard.elapsed() > SILENCE;
         SILENT.store(silent, Relaxed);
         if let Err(error) = pads::follow(wanted && !silent && request & protocol::Input::PADS != 0) {

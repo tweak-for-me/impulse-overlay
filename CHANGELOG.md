@@ -12,6 +12,7 @@ The release workflow publishes the section of the tag's version, which must matc
 - Direct3D 12 games with a runtime of their own (Godot) or with ReShade show the picture.
 - A Direct3D 12 game can recover after its GPU was reset.
 - Games that show frames without a window of their own (DirectComposition) give the overlay the mouse and the keyboard.
+- A game that shows no frames for three seconds gets its mouse and keyboard back until it does.
 
 ## [0.1.0] - 2026-12-26
 

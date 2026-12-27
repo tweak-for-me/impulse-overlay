@@ -38,7 +38,7 @@ const SECOND: Duration = Duration::from_secs(1);
 const SILENCE: Duration = Duration::from_millis(4200);
 
 pub fn run() -> Result<()> {
-    let mut child = built::game()?.args(["d3d11", "20", "talk"]).stdout(Stdio::piped()).spawn()?;
+    let mut child = built::game()?.args(["d3d11", "30", "talk"]).stdout(Stdio::piped()).spawn()?;
     let (pid, output) = (child.id(), child.stdout.take().ok_or("no output")?);
     let _game = Running(child);
     let (tell, lines) = channel();
@@ -123,6 +123,17 @@ pub fn run() -> Result<()> {
     game.is(&after)?;
     host.beat();
     until(SECOND, "the input after the silence", || host.has_input().then_some(()))?;
+    game.hears(RELEASE)?;
+
+    let has_input = || {
+        host.beat();
+        host.has_input()
+    };
+    game.post(talk::FREEZE, 1, 0)?;
+    until(SILENCE, "the input of a game without frames", || (!has_input()).then_some(()))?;
+    game.is(&after)?;
+    game.post(talk::FREEZE, 0, 0)?;
+    until(SECOND, "the input with new frames", || has_input().then_some(()))?;
     game.hears(RELEASE)?;
     drop(host);
 

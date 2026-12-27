@@ -34,10 +34,13 @@ pub const REGISTER: u32 = WM_APP + 2;
 pub const SHOW: u32 = WM_APP + 3;
 /// Asks to dispatch a pointer message of that number, as if Windows had made it: no one may post one.
 pub const POINTER: u32 = WM_APP + 4;
+/// Asks to show no frames until it comes with 0.
+pub const FREEZE: u32 = WM_APP + 5;
 /// Down since the start.
 pub const HELD: u8 = b'W';
 
 static NOTIFIED: AtomicBool = AtomicBool::new(false);
+static FROZEN: AtomicBool = AtomicBool::new(false);
 static REACHED: AtomicU32 = AtomicU32::new(0);
 
 const MOUSE: u16 = 2;
@@ -68,12 +71,17 @@ pub fn hear(message: &MSG) {
             unsafe { DispatchMessageW(&MSG { message: id, wParam: WPARAM(1), lParam: LPARAM(0), ..*message }) };
             println!("pointer {id:x} {}", REACHED.swap(0, Relaxed) == id);
         }
+        FREEZE => FROZEN.store(message.wParam.0 != 0, Relaxed),
         WM_INPUT => raw(message),
         id @ (WM_KEYFIRST..=WM_KEYLAST | WM_MOUSEFIRST..=WM_MOUSELAST) => {
             println!("message {id:x} {:x}", message.wParam.0)
         }
         _ => {}
     }
+}
+
+pub fn frozen() -> bool {
+    FROZEN.load(Relaxed)
 }
 
 /// In the window procedure: the end of a message's way.

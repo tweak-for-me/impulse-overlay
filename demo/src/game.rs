@@ -153,6 +153,10 @@ pub fn run(kind: Kind, time: Duration, mode: Mode) -> Result<()> {
     }
     while started.elapsed() < time {
         pump(talks);
+        if talk::frozen() {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
         if !mode.fixed() && started.elapsed() > RESIZE_EVERY * (resizes + 1) {
             resizes += 1;
             let size = SIZES[resizes as usize % SIZES.len()];

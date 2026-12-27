@@ -23,7 +23,7 @@ use crate::{
     process::{
         detour::{enable, put_before},
         driver::{Driver, Targets, loaded},
-        memory::read,
+        memory::{read, read_as},
     },
 };
 
@@ -121,10 +121,10 @@ unsafe extern "system" fn create_surface<const D: usize>(
     // SAFETY: the game's arguments. Only a successful call produces a surface handle.
     let result = unsafe { original(instance, info, allocator, made) };
     if result == vk::Result::SUCCESS
-        && let Some(handle) = read(made as usize)
+        && let Some(handle) = read_as(made as usize, false)
         && let Some(window) = read(info as usize + offset_of!(vk::Win32SurfaceCreateInfoKHR, hwnd))
     {
-        let surface = vk::SurfaceKHR::from_raw(handle as u64);
+        let surface = vk::SurfaceKHR::from_raw(handle);
         let mut windows = HOOKS[D].windows.lock().unwrap_or_else(PoisonError::into_inner);
         windows.retain(|&(id, _)| id != surface);
         windows.push((surface, window));
