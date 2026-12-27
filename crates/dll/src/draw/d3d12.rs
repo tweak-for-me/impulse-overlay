@@ -64,7 +64,7 @@ struct Turn {
 impl Renderer {
     /// Off the game's thread: discovering the queue layout and compiling the pipeline can both block.
     pub fn new(device: ID3D12Device, format: DXGI_FORMAT) -> Result<Self> {
-        let queues = queue::Queues::new()?;
+        let queues = queue::Queues::new(&device)?;
         let heap = |kind, count, flags| D3D12_DESCRIPTOR_HEAP_DESC { Type: kind, NumDescriptors: count, Flags: flags, NodeMask: 0 };
         // SAFETY: live objects of one device.
         unsafe {

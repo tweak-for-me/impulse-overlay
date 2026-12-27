@@ -6,7 +6,7 @@ use std::{ffi::c_void, sync::Mutex};
 
 use windows::{
     Win32::Graphics::{
-        Direct3D12::ID3D12CommandQueue,
+        Direct3D12::{ID3D12CommandQueue, ID3D12Device},
         Dxgi::{DXGI_MAX_SWAP_CHAIN_BUFFERS, IDXGISwapChain3},
     },
     core::Interface,
@@ -17,61 +17,61 @@ use crate::{
     process::{
         library::class_module,
         memory::{Reader, read, words},
-        probe::{BUFFERS, d3d12_chain},
+        probe::{BUFFERS, d3d12_chain, d3d12_queue},
     },
 };
 
-#[derive(Clone, Copy)]
-struct Place {
-    /// Of the first buffer's queue, the others follow.
-    offset: usize,
-    /// Of a queue: what lies at `offset` elsewhere is one only with the same.
-    vtable: usize,
-}
-
-static PLACE: Mutex<Option<Place>> = Mutex::new(None);
+/// Of the first buffer's queue, the others follow.
+static PLACE: Mutex<Option<usize>> = Mutex::new(None);
 
 pub(super) struct Queues {
-    place: Place,
+    place: usize,
+    /// Of a queue: what lies at `place` is one only with the same.
+    vtable: usize,
     /// For each buffer: of its place in the swap chain and of its queue.
     readers: [[Reader; 2]; DXGI_MAX_SWAP_CHAIN_BUFFERS as usize],
 }
 
 impl Queues {
     /// Renderer construction only: the driver can stall during discovery.
-    pub fn new() -> Result<Self> {
+    pub fn new(device: &ID3D12Device) -> Result<Self> {
         let mut known = PLACE.lock().map_err(|_| Error::empty())?;
         if known.is_none() {
             *known = Some(find()?);
         }
-        Ok(Self { place: known.ok_or_else(Error::empty)?, readers: Default::default() })
+        Ok(Self { place: known.ok_or_else(Error::empty)?, vtable: vtable(device)?, readers: Default::default() })
     }
 
     pub fn of(&mut self, chain: &IDXGISwapChain3, buffer: u32) -> Result<ID3D12CommandQueue> {
-        let Place { offset, vtable } = self.place;
         let [held, class] = self.readers.get_mut(buffer as usize).ok_or_else(Error::empty)?;
-        let queue = held.read(chain.as_raw() as usize + offset + buffer as usize * size_of::<usize>());
-        let queue = queue.filter(|&queue| class.read(queue) == Some(vtable));
+        let queue = held.read(chain.as_raw() as usize + self.place + buffer as usize * size_of::<usize>());
+        let queue = queue.filter(|&queue| class.read(queue) == Some(self.vtable));
         let queue = queue.ok_or_else(|| Error::new("no queue in the swap chain"))? as *mut c_void;
         // SAFETY: an object with a queue's vtable, which the swap chain keeps alive.
         unsafe { ID3D12CommandQueue::from_raw_borrowed(&queue) }.cloned().ok_or_else(Error::empty)
     }
 }
 
-fn find() -> Result<Place> {
+/// By a queue of the device's own: a game may bring a D3D12 of its own beside the system's.
+fn vtable(device: &ID3D12Device) -> Result<usize> {
+    read(d3d12_queue(device)?.as_raw() as usize).ok_or_else(Error::empty)
+}
+
+fn find() -> Result<usize> {
     const WORDS: usize = 512;
-    let (chain, queue) = d3d12_chain()?;
-    let (address, queue) = (chain.as_raw() as usize, queue.as_raw() as usize);
+    let chain = d3d12_chain()?.0;
+    let address = chain.as_raw() as usize;
+    // Its device and queues are D3D12's own, while ReShade gives us wrappers of them.
+    // SAFETY: a live swap chain.
+    let class = vtable(&unsafe { chain.GetDevice()? })?;
     let held: Vec<usize> = words(address, WORDS).collect();
     // One pointer for each buffer and no more: with another beside them the first is anyone's guess.
-    let first = held.windows(BUFFERS).position(|run| run == [queue; BUFFERS]).filter(|first| held.get(first + BUFFERS) != Some(&queue));
-    match (first, read(queue)) {
-        (Some(first), Some(vtable)) => Ok(Place { offset: first * size_of::<usize>(), vtable }),
-        _ => {
-            let of = |object| class_module(object).unwrap_or_default();
-            Err(Error::new(format!("a swap chain of {} does not hold its queues of {}", of(address), of(queue))))
-        }
-    }
+    let alone = |&first: &usize| {
+        let queue = held[first];
+        held[first..first + BUFFERS] == [queue; BUFFERS] && held.get(first + BUFFERS) != Some(&queue) && read(queue) == Some(class)
+    };
+    let place = (0..held.len().saturating_sub(BUFFERS)).find(alone).map(|first| first * size_of::<usize>());
+    place.ok_or_else(|| Error::new(format!("a swap chain of {} does not hold its queues", class_module(address).unwrap_or_default())))
 }
 
 #[test]
