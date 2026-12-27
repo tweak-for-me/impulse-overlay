@@ -1,4 +1,5 @@
-//! Objects of our own, made to look into: what a swap chain holds and where its functions lie.
+//! Objects of our own, made to look into: what a swap chain holds and where its functions lie. Direct3D 11 and 12 ones are WARP's:
+//! D3D12 has one device per GPU in a process, and an error of ours on the game's would take it away.
 
 use std::ffi::c_void;
 
@@ -6,14 +7,14 @@ use windows::{
     Win32::{
         Foundation::HMODULE,
         Graphics::{
-            Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0},
+            Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0},
             Direct3D9::*,
             Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, ID3D11Device},
             Direct3D12::{D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, ID3D12CommandQueue, ID3D12Device},
             Dxgi::{
-                Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+                Common::{DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_SAMPLE_DESC},
                 DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                IDXGIFactory2, IDXGISwapChain1,
+                IDXGIAdapter, IDXGIFactory4, IDXGISwapChain1,
             },
         },
         UI::WindowsAndMessaging::GetDesktopWindow,
@@ -29,6 +30,8 @@ use crate::error::{Error, Result};
 
 pub const DXGI: &str = "dxgi.dll";
 pub const D3D9: &str = "d3d9.dll";
+/// Of `small_chain`.
+pub const BUFFERS: usize = 3;
 
 /// With its swap chain, if the driver gives a device now: one made without the driver has none.
 pub fn d3d9_device() -> Result<(IDirect3DDevice9Ex, Option<IDirect3DSwapChain9>)> {
@@ -86,7 +89,7 @@ pub fn d3d11_chain() -> Result<IDXGISwapChain1> {
         let create: CreateDevice = std::mem::transmute(function("d3d11.dll", c"D3D11CreateDevice")?);
         create(
             std::ptr::null_mut(),
-            D3D_DRIVER_TYPE_HARDWARE,
+            D3D_DRIVER_TYPE_WARP,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             std::ptr::null(),
@@ -101,18 +104,19 @@ pub fn d3d11_chain() -> Result<IDXGISwapChain1> {
     small_chain(&device.ok_or_else(Error::empty)?.cast()?)
 }
 
-/// With its device. A game with D3D12 alone should not load D3D11 because of us.
-pub fn d3d12_chain() -> Result<(IDXGISwapChain1, ID3D12Device)> {
+/// With its queue. A game with D3D12 alone should not load D3D11 because of us.
+pub fn d3d12_chain() -> Result<(IDXGISwapChain1, ID3D12CommandQueue)> {
     type CreateDevice = unsafe extern "system" fn(*mut c_void, D3D_FEATURE_LEVEL, *const GUID, *mut *mut c_void) -> HRESULT;
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: the function has the type its name says.
     let device = unsafe {
         let create: CreateDevice = std::mem::transmute(function("d3d12.dll", c"D3D12CreateDevice")?);
-        create(std::ptr::null_mut(), D3D_FEATURE_LEVEL_11_0, &ID3D12Device::IID, (&raw mut device).cast()).ok()?;
+        let warp: IDXGIAdapter = factory()?.EnumWarpAdapter()?;
+        create(warp.as_raw(), D3D_FEATURE_LEVEL_11_0, &ID3D12Device::IID, (&raw mut device).cast()).ok()?;
         device.ok_or_else(Error::empty)?
     };
-    let chain = small_chain(&d3d12_queue(&device)?.cast()?)?;
-    Ok((chain, device))
+    let queue = d3d12_queue(&device)?;
+    Ok((small_chain(&queue.cast()?)?, queue))
 }
 
 pub fn d3d12_queue(device: &ID3D12Device) -> Result<ID3D12CommandQueue> {
@@ -121,27 +125,33 @@ pub fn d3d12_queue(device: &ID3D12Device) -> Result<ID3D12CommandQueue> {
     Ok(unsafe { device.CreateCommandQueue(&desc) }?)
 }
 
-/// A swap chain without a window, to look into. `device`: a D3D11 device or a D3D12 queue.
-fn small_chain(device: &IUnknown) -> Result<IDXGISwapChain1> {
-    type CreateFactory = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
+/// A swap chain without a window, to look into. `device`: a D3D11 device or a D3D12 queue. Of ten bits, as `space` needs it: resized
+/// later, the EA app's overlay takes it for the game's, and the game loses its device.
+pub fn small_chain(device: &IUnknown) -> Result<IDXGISwapChain1> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: 8,
         Height: 8,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: DXGI_FORMAT_R10G10B10A2_UNORM,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        BufferCount: 2,
+        BufferCount: BUFFERS as u32,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         ..Default::default()
     };
+    // SAFETY: a live device or queue.
+    behind_proxy(unsafe { factory()?.CreateSwapChainForComposition(device, &desc, None) }?)
+}
+
+fn factory() -> Result<IDXGIFactory4> {
+    type Create = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
+    let mut factory: Option<IDXGIFactory4> = None;
     // SAFETY: the function has the type its name says.
     unsafe {
-        let create: CreateFactory = std::mem::transmute(function(DXGI, c"CreateDXGIFactory1")?);
-        let mut factory: Option<IDXGIFactory2> = None;
-        create(&IDXGIFactory2::IID, (&raw mut factory).cast()).ok()?;
-        behind_proxy(factory.ok_or_else(Error::empty)?.CreateSwapChainForComposition(device, &desc, None)?)
+        let create: Create = std::mem::transmute(function(DXGI, c"CreateDXGIFactory1")?);
+        create(&IDXGIFactory4::IID, (&raw mut factory).cast()).ok()?;
     }
+    factory.ok_or_else(Error::empty)
 }
 
 /// Streamline gives out a proxy, even to us. It holds DXGI's own swap chain.
@@ -160,4 +170,24 @@ fn behind_proxy(chain: IDXGISwapChain1) -> Result<IDXGISwapChain1> {
             unsafe { IUnknown::from_raw_borrowed(&inner) }?.cast().ok()
         })
         .ok_or_else(|| Error::new(format!("a swap chain of {module}")))
+}
+
+/// As a game makes its own.
+#[cfg(test)]
+pub fn d3d12_game() -> Result<ID3D12Device> {
+    let mut device = None;
+    // SAFETY: an output of the type asked for.
+    unsafe { windows::Win32::Graphics::Direct3D12::D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device)? };
+    device.ok_or_else(Error::empty)
+}
+
+#[test]
+fn a_probe_is_not_on_the_games_device() -> Result<()> {
+    let (first, second) = (d3d12_game()?, d3d12_game()?);
+    assert_eq!(first, second, "one device per GPU");
+    let mut ours: Option<ID3D12Device> = None;
+    // SAFETY: a live queue.
+    unsafe { d3d12_chain()?.1.GetDevice(&mut ours)? };
+    assert_ne!(ours, Some(first));
+    Ok(())
 }

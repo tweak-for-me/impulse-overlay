@@ -2,12 +2,12 @@
 
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-    Graphics::{Direct3D::D3D_FEATURE_LEVEL_11_0, Direct3D12::*},
+    Graphics::Direct3D12::*,
     System::Threading::{CreateEventW, WaitForSingleObject},
 };
 
 use super::{tests::Mapped, *};
-use crate::error::Error;
+use crate::{error::Error, process::probe::d3d12_game};
 
 struct Queue {
     commands: ID3D12CommandQueue,
@@ -67,13 +67,6 @@ impl Drop for Queue {
     }
 }
 
-fn device() -> Result<ID3D12Device> {
-    let mut device = None;
-    // SAFETY: local output on the same default adapter as the stand-in.
-    unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device)? };
-    device.ok_or_else(Error::empty)
-}
-
 struct Fixture {
     mapped: Mapped,
     block: protocol::Block,
@@ -110,7 +103,7 @@ impl Fixture {
 
 #[test]
 fn a_hidden_slot_waits_for_both_queues_in_either_order() -> Result<()> {
-    let device = device()?;
+    let device = d3d12_game()?;
     for [first, second] in [[0, 1], [1, 0]] {
         let (fixture, mut turns) = (Fixture::new(100)?, Turns::default());
         let queues = [Queue::new(&device)?, Queue::new(&device)?];
@@ -165,7 +158,7 @@ fn rejecting_an_import_blocks_only_that_surface() -> Result<()> {
 #[test]
 fn a_restart_cannot_release_an_abandoned_ticket() -> Result<()> {
     let (fixture, mut turns) = (Fixture::new(300)?, Turns::default());
-    let queue = Queue::new(&device()?)?;
+    let queue = Queue::new(&d3d12_game()?)?;
     assert!(fixture.pass(&mut turns, true, |_, _| panic!("nothing submitted"))?);
     queue.submit(&mut turns, 0)?;
     drop(turns);

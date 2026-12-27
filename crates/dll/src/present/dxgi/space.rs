@@ -88,8 +88,6 @@ fn locate(chain: &IDXGISwapChain3) -> Option<Place> {
     if module_at(table).as_deref() != Some(DXGI) {
         return None;
     }
-    // SAFETY: no outstanding buffers of the probe. PQ need not be accepted on the original 8-bit surface.
-    unsafe { chain.ResizeBuffers(0, 8, 8, DXGI_FORMAT_R10G10B10A2_UNORM, Default::default()) }.ok()?;
     let mut offsets: Vec<_> = (0..4096).step_by(SIZE as usize).collect();
     for space in [PQ, SDR, PQ, SDR] {
         // SAFETY: the probe is our own, never presented.
@@ -114,7 +112,6 @@ mod tests {
         let place = locate(&probe);
         // SAFETY: a second, private chain with no borrowed buffers.
         unsafe {
-            chain.ResizeBuffers(0, 8, 8, format, Default::default())?;
             assert_eq!(of(&chain, format), SDR);
             for space in [PQ, SDR] {
                 chain.SetColorSpace1(space)?;

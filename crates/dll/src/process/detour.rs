@@ -3,6 +3,7 @@
 #[cfg_attr(target_arch = "x86", path = "detour/x86.rs")]
 #[cfg_attr(target_arch = "x86_64", path = "detour/x64.rs")]
 mod code;
+mod others;
 
 use std::{
     ffi::{CStr, c_void},
@@ -100,15 +101,16 @@ unsafe fn behind<F: Copy>(target: *mut c_void, code: Code, undo: Code, own: F, o
 }
 
 /// The first instructions of a function and what undoes them, where a hook fits behind them. By the module's file: another's jump
-/// may stand there already, but a longer one than usual must not be cut in half.
+/// may stand there already, but a longer one than usual must not be cut in half, and it has to come back to where ours will be.
 fn beginning(target: usize) -> Option<(Code, Code)> {
     let (mut now, mut file) = ([0; 3 * PATCH], [0; 3 * PATCH]);
     memory::bytes(target, &mut now)?;
     on_disk(target, &mut file)?;
     let code = [file[0], file[1], file[2], file[3], file[4]];
-    let whole = now[0] == 0xe9 || now[..PATCH] == code;
     let undo = undo(code)?;
-    (whole && now[PATCH..] == file[PATCH..]).then_some((code, undo))
+    let whole = now[PATCH..] == file[PATCH..];
+    let free = || now[..PATCH] == code || (now[0] == 0xe9 && others::go_on_at(target + PATCH));
+    (whole && free()).then_some((code, undo))
 }
 
 fn hook_error(status: minhook::MH_STATUS) -> Error {

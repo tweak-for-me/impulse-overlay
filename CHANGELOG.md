@@ -2,6 +2,11 @@
 
 The release workflow publishes the section of the tag's version, which must match the one in `Cargo.toml`. What is not released yet waits in `Unreleased` on top.
 
+## [Unreleased]
+
+- The swap chain the DLL makes to look into Direct3D 11 and 12 is on Windows' software adapter now. On the game's GPU a fault there could take the device away from a Direct3D 12 game.
+- Direct3D 11 games with the EA app's overlay no longer lose their device when the DLL comes, and show the picture.
+
 ## [0.1.0] - 2026-12-26
 
 The first release: a DLL that draws an app's interface inside a game's own picture.
