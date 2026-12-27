@@ -7,6 +7,11 @@ The release workflow publishes the section of the tag's version, which must matc
 - The swap chain the DLL makes to look into Direct3D 11 and 12 is on Windows' software adapter now. On the game's GPU a fault there could take the device away from a Direct3D 12 game.
 - Direct3D 11 games with the EA app's overlay no longer lose their device when the DLL comes, and show the picture.
 - Direct3D 11 games that make their device for one thread, such as Mass Effect Legendary Edition, show the picture.
+- The game no longer freezes when the EA app's overlay opens over ours.
+- Direct3D 10 games and Direct3D 11 games of feature level 10 show the picture.
+- Direct3D 12 games with a runtime of their own (Godot) or with ReShade show the picture.
+- A Direct3D 12 game can recover after its GPU was reset.
+- Games that show frames without a window of their own (DirectComposition) give the overlay the mouse and the keyboard.
 
 ## [0.1.0] - 2026-12-26
 

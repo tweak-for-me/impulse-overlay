@@ -129,6 +129,17 @@ impl Renderer {
         matches!(self, Self::D3D12Coming(_) | Self::VulkanComing(_))
     }
 
+    /// D3D12 gives the game no new device while anyone holds the lost one.
+    pub fn lost(&self) -> bool {
+        let device = match self {
+            Self::D3D12(renderer) => renderer.device(),
+            Self::D3D12Coming(coming) => &coming.of.0,
+            _ => return false,
+        };
+        // SAFETY: a live object, though its GPU may be gone.
+        unsafe { device.GetDeviceRemovedReason() }.is_err()
+    }
+
     /// Before the game destroys it.
     pub fn leave_chain(&mut self, chain: vk::SwapchainKHR) {
         if let Self::Vulkan(renderer) = self {

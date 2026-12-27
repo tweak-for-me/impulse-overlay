@@ -2,6 +2,7 @@
 
 mod owner;
 mod ui;
+mod window;
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -22,6 +23,7 @@ use crate::{
 };
 use owner::{Owner, Rank};
 use ui::Ui;
+use window::Guess;
 
 /// All a Present costs without a host.
 static CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -34,6 +36,7 @@ struct Overlay {
     renderer: Option<Renderer>,
     link: Arc<Link>,
     owner: Owner,
+    guess: Guess,
     scene: Scene,
     ui: Ui,
     #[cfg(feature = "world")]
@@ -51,6 +54,7 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
         renderer: None,
         link: link.clone(),
         owner: Owner::default(),
+        guess: Guess::default(),
         scene: Scene::default(),
         ui: Ui::default(),
         #[cfg(feature = "world")]
@@ -60,7 +64,10 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
     CONNECTED.store(true, Ordering::Release);
     let window = || WINDOW.load(Ordering::Acquire);
     graphics(&link, window());
-    input::serve(&link, attach, window, || graphics(&link, window()));
+    input::serve(&link, attach, window, || {
+        leave(|renderer| renderer.lost());
+        graphics(&link, window());
+    });
     CONNECTED.store(false, Ordering::Release);
     OVERLAY.lock().unwrap_or_else(PoisonError::into_inner).take();
 }
@@ -104,7 +111,8 @@ impl Overlay {
         if !self.owner.takes(frame.source, frame.window, Rank::of(&frame), started) {
             return;
         }
-        WINDOW.store(frame.window.0 as isize, Ordering::Release);
+        let window = if frame.window.is_invalid() { self.guess.of((frame.width, frame.height)) } else { frame.window };
+        WINDOW.store(window.0 as isize, Ordering::Release);
         let result = self.try_present(target, &frame);
         let (block, took) = (self.link.block(), started.elapsed().as_nanos() as u64);
         if phase != 0 && !self.renderer.as_ref().is_some_and(Renderer::coming) {

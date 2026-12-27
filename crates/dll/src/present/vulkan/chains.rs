@@ -1,19 +1,8 @@
 //! The game's swap chains, known from their making. Of one made before we came nothing can be asked.
 
-use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
-};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
-use windows::{
-    Win32::{
-        Foundation::{HWND, LPARAM, RECT},
-        System::Threading::GetCurrentProcessId,
-        UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible},
-    },
-    core::BOOL,
-};
 
 use crate::{
     draw::vulkan::Chain,
@@ -28,22 +17,16 @@ struct Known {
     /// Can be drawn into. False for one that the driver takes only as the game asked, and for one replaced by another: of its
     /// images only those the game still holds exist.
     target: bool,
-    checked: Option<Instant>,
     /// By image, once it is drawn into. A Present may be on its way with one after our renderer is gone.
     signals: Vec<(u32, vk::Semaphore)>,
 }
 
-pub fn add(mut chain: Chain, target: bool) {
-    // Only a surface created before we arrived needs a window-size estimate.
-    let checked = chain.window.is_invalid().then(|| {
-        chain.window = window_of(chain.extent);
-        Instant::now()
-    });
+pub fn add(chain: Chain, target: bool) {
     let mut chains = chains();
     chains.retain(|known| known.chain.chain != chain.chain);
     // A handle may come back.
     unseen().retain(|known| known.chain != chain.chain);
-    chains.push(Known { chain, target, checked, signals: Vec::new() });
+    chains.push(Known { chain, target, signals: Vec::new() });
 }
 
 /// Gives back its signals, to go after it.
@@ -68,13 +51,7 @@ pub fn known(chain: vk::SwapchainKHR) -> bool {
 
 /// What is drawn into, if it can be.
 pub fn target(chain: vk::SwapchainKHR) -> Option<Chain> {
-    let mut chains = chains();
-    let found = chains.iter_mut().find(|known| known.chain.chain == chain && known.target)?;
-    if found.checked.is_some_and(|last| last.elapsed() >= Duration::from_secs(1)) {
-        found.chain.window = window_of(found.chain.extent);
-        found.checked = Some(Instant::now());
-    }
-    Some(found.chain)
+    chains().iter().find(|known| known.chain.chain == chain && known.target).map(|known| known.chain)
 }
 
 /// For our list to set and the Present of this image to wait for. Free again when the game has got the image back.
@@ -129,34 +106,4 @@ pub fn ask_for_another(chain: vk::SwapchainKHR) -> bool {
 pub fn ask_again(chain: vk::SwapchainKHR) -> bool {
     let mut unseen = unseen();
     unseen.iter_mut().find(|known| known.chain == chain).is_some_and(|known| std::mem::take(&mut known.refused))
-}
-
-/// The game's window that a frame of this size fills, else its largest: a driver tells no one which it is.
-fn window_of(extent: vk::Extent2D) -> HWND {
-    struct Search {
-        extent: (i32, i32),
-        best: (bool, i64, HWND),
-    }
-    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
-        // SAFETY: the search outlives the enumeration, the rest are plain queries.
-        unsafe {
-            let search = &mut *(search.0 as *mut Search);
-            let (mut pid, mut area) = (0, RECT::default());
-            GetWindowThreadProcessId(window, Some(&mut pid));
-            if pid == GetCurrentProcessId() && IsWindowVisible(window).as_bool() && GetClientRect(window, &mut area).is_ok() {
-                let found = ((area.right, area.bottom) == search.extent, area.right as i64 * area.bottom as i64, window);
-                match (found.0, found.1).cmp(&(search.best.0, search.best.1)) {
-                    std::cmp::Ordering::Greater => search.best = found,
-                    // No window is safer than taking input or paper white from the wrong monitor.
-                    std::cmp::Ordering::Equal => search.best.2 = HWND::default(),
-                    std::cmp::Ordering::Less => {}
-                }
-            }
-        }
-        true.into()
-    }
-    let mut search = Search { extent: (extent.width as i32, extent.height as i32), best: (false, 0, HWND::default()) };
-    // SAFETY: as above.
-    let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
-    search.best.2
 }

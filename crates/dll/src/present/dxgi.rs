@@ -90,6 +90,10 @@ fn around(chain: *mut c_void, flags: u32, original: impl FnOnce() -> HRESULT) ->
         overlay::draw(&Target::Dxgi(chain, desc, space::of(chain, desc.BufferDesc.Format)));
     }
     let result = original();
+    // The game makes a new device right after.
+    if result.is_err() && overlay::connected() {
+        overlay::leave(|renderer| renderer.lost());
+    }
     IN_PRESENT.set(false);
     result
 }
