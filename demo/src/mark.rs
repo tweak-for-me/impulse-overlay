@@ -1,13 +1,15 @@
 //! Marks in a game's world, by its own camera.
 
 use std::{
-    thread::sleep,
+    env, fs,
+    path::PathBuf,
+    thread::{sleep, spawn},
     time::{Duration, Instant},
 };
 
 use camera::Vec3;
 use overlay_host::{Mark, Pick, WorldCopy};
-use overlay_scan::Memory;
+use overlay_scan::{Memory, Path};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_F5, VK_F6, VK_F7, VK_F8};
 
 use crate::{Report, Result, game::Kind, host::Host, picture};
@@ -22,7 +24,8 @@ const AHEAD: f32 = 5.;
 const CLICKS: [[u32; 2]; 3] = [[2, 2], [1, 3], [3, 1]];
 
 /// In a game a grid, in a stand-in the one thing of its world, by the address of its place.
-pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()> {
+pub fn run(game: &str, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()> {
+    let pid = crate::pid(game)?;
     let mut host = crate::host::attach(pid)?;
     println!("{:?}", host.wait_until_ready(Duration::from_secs(15))?);
     // Before the long search: this DLL may draw no marks.
@@ -35,12 +38,22 @@ pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()
         let (width, height) = host.size();
         width as f32 / height as f32
     };
-    let matrix = memory.find_camera(|| aspect(&host), time, |found, took| println!("{found} matrices in {took:?}, turn the camera"))?;
+    let kept = env::temp_dir().join(format!("overlay-camera-{game}.txt"));
+    let turn = |found, took| println!("{found} matrices in {took:?}, turn the camera");
+    let mut matrix = memory.find_camera(&paths(&kept), || aspect(&host), time, turn)?;
     println!("camera at {matrix:x} after {:.1?}", started.elapsed());
+    if stand_in.is_none() && memory.camera_along(&paths(&kept), aspect(&host)) != Some(matrix) {
+        let kept = kept.clone();
+        // Seconds long: the host would fall silent.
+        spawn(move || match keep(pid, matrix, &kept) {
+            Ok(count) => println!("{count} paths to the camera kept in {}", kept.display()),
+            Err(error) => println!("no paths to the camera: {error}"),
+        });
+    }
 
     let mut world = WorldCopy { matrix: matrix as u64, ..Default::default() };
     let (mut up, mut keys, mut report) = ([0.; 3], [false; 4], Report::new(&host));
-    let (mut clicks, mut picking) = (Vec::new(), None);
+    let (mut clicks, mut picking, mut asked) = (Vec::new(), None, Instant::now());
     while started.elapsed() < time {
         host.update_atlas((picture::ATLAS, picture::ATLAS), None, &pixels)?;
         let before = world.clone();
@@ -56,6 +69,14 @@ pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()
                 if pressed(VK_F6, &mut keys[0]) {
                     world.marks.push(mark(std::array::from_fn(|i| at[i] + camera.forward[i] * AHEAD)));
                 }
+            }
+        }
+        // A game may move its camera and leave the old one as it was.
+        if asked.elapsed() > Duration::from_secs(1) {
+            asked = Instant::now();
+            if let Some(moved) = memory.camera_along(&paths(&kept), aspect(&host)).filter(|&now| now != matrix) {
+                println!("the camera moved to {moved:x}");
+                (matrix, world.matrix) = (moved, moved as u64);
             }
         }
         if pressed(VK_F7, &mut keys[1]) {
@@ -104,6 +125,19 @@ pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()
         return Err(format!("drawn through {:?}", host.api()).into());
     }
     Ok(())
+}
+
+fn paths(kept: &PathBuf) -> Vec<Path> {
+    fs::read_to_string(kept).unwrap_or_default().lines().filter_map(|line| line.parse().ok()).collect()
+}
+
+fn keep(pid: u32, matrix: usize, to: &PathBuf) -> Result<usize> {
+    let paths: Vec<String> = Memory::of(pid)?.paths_to(matrix)?.iter().map(Path::to_string).collect();
+    // What was kept may lead to it again.
+    if !paths.is_empty() {
+        fs::write(to, paths.join("\n"))?;
+    }
+    Ok(paths.len())
 }
 
 fn mark(at: Vec3) -> Mark {

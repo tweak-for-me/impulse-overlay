@@ -38,8 +38,8 @@ pub fn run() -> Result<()> {
     let seconds = |at: usize, default| args.get(at).map_or(Ok(default), |text| text.parse().map(Duration::from_secs));
     match args[..] {
         ["attach", game, ..] => attach(pid(game)?, seconds(2, Duration::from_secs(20))?),
-        ["mark", game, _, kind, thing] => mark::run(pid(game)?, seconds(2, Duration::ZERO)?, Some((Kind::parse(kind)?, thing.parse()?))),
-        ["mark", game, ..] => mark::run(pid(game)?, seconds(2, Duration::from_secs(600))?, None),
+        ["mark", game, _, kind, thing] => mark::run(game, seconds(2, Duration::ZERO)?, Some((Kind::parse(kind)?, thing.parse()?))),
+        ["mark", game, ..] => mark::run(game, seconds(2, Duration::from_secs(600))?, None),
         [mode @ ("input" | "input-pad"), game, ..] => drag::run(pid(game)?, seconds(2, Duration::from_secs(600))?, mode == "input-pad"),
         ["over", game, ..] => over::run(pid(game)?, seconds(2, Duration::from_secs(600))?),
         ["hold", game] => check::input::hold(pid(game)?),

@@ -45,12 +45,16 @@ pub fn length(a: Vec3) -> f32 {
     dot(a, a).sqrt()
 }
 
-/// Whether the numbers hold a facing, as rows and as columns. Almost no other memory does: a search asks this before the rest.
+/// Where a matrix has its facing, as rows and as columns, and how far from a unit its square may be.
+pub const FACINGS: [[usize; 3]; 2] = [[3, 7, 11], [12, 13, 14]];
+pub const UNIT: f32 = 2e-3;
+
+/// Whether the numbers hold a facing. Almost no other memory does: a search asks this before the rest.
 #[inline]
 pub fn facings(m: impl Fn(usize) -> f32) -> [bool; 2] {
-    [[3, 7, 11], [12, 13, 14]].map(|at| {
+    FACINGS.map(|at| {
         let facing = at.map(&m);
-        (dot(facing, facing) - 1.).abs() < 2e-3
+        (dot(facing, facing) - 1.).abs() < UNIT
     })
 }
 
