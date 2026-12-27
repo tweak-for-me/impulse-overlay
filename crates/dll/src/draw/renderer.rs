@@ -16,6 +16,8 @@ use windows::{
     core::Interface,
 };
 
+#[cfg(feature = "depth")]
+use super::depth::{Click, Sample};
 use super::{
     Target, d3d9, d3d11, d3d12, opengl,
     scene::{Scene, plain},
@@ -180,6 +182,39 @@ impl Renderer {
             (Self::OpenGl(renderer), Target::OpenGl(image)) => renderer.draw(image, scene, block),
             (Self::D3D9(renderer), Target::D3D9(image)) => renderer.draw(image, scene, block),
             _ => Ok(false),
+        }
+    }
+
+    /// Has the game's depth of the next frame looked for. False when it is too early to ask.
+    #[cfg(feature = "depth")]
+    pub fn open_depth(&mut self, click: Click) -> Result<bool> {
+        match self {
+            Self::D3D11(renderer) => renderer.open_depth(click),
+            Self::D3D12(renderer) => renderer.open_depth(click),
+            Self::Vulkan(renderer) => renderer.open_depth(click),
+            _ => Err(Error::new("no depth from this API")),
+        }
+    }
+
+    /// In the Present that ends the frame. Why there is none, if so.
+    #[cfg(feature = "depth")]
+    pub fn close_depth(&mut self, target: &Target) -> Result<Option<String>> {
+        match (self, target) {
+            (Self::D3D11(renderer), _) => renderer.close_depth(),
+            (Self::D3D12(renderer), Target::Dxgi(chain, ..)) => renderer.close_depth(chain),
+            (Self::Vulkan(renderer), _) => renderer.close_depth(),
+            _ => Err(Error::empty()),
+        }
+    }
+
+    /// None until the GPU is done.
+    #[cfg(feature = "depth")]
+    pub fn read_depth(&mut self) -> Result<Option<Sample>> {
+        match self {
+            Self::D3D11(renderer) => renderer.read_depth(),
+            Self::D3D12(renderer) => renderer.read_depth(),
+            Self::Vulkan(renderer) => renderer.read_depth(),
+            _ => Err(Error::empty()),
         }
     }
 

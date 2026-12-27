@@ -49,13 +49,20 @@ fn vulkan(out: &Path) {
 }
 
 fn direct3d(out: &Path) {
-    let source = shader("quad.hlsl");
     // A root signature is for Direct3D 12 and its shader model alone.
     let rooted = [D3D_SHADER_MACRO { Name: s!("ROOTED"), Definition: s!("1") }, D3D_SHADER_MACRO::default()];
     let plain = [D3D_SHADER_MACRO::default()];
-    let models =
-        [(c"vertex", c"vs_5_0", &rooted[..]), (c"pixel", c"ps_5_0", &plain), (c"vertex", c"vs_4_0", &plain), (c"pixel", c"ps_4_0", &plain)];
-    for (entry, target, macros) in models {
+    for (name, file, entry, target, macros) in [
+        ("vs_5_0", "quad.hlsl", c"vertex", c"vs_5_0", &rooted[..]),
+        ("ps_5_0", "quad.hlsl", c"pixel", c"ps_5_0", &plain),
+        ("vs_4_0", "quad.hlsl", c"vertex", c"vs_4_0", &plain),
+        ("ps_4_0", "quad.hlsl", c"pixel", c"ps_4_0", &plain),
+        #[cfg(feature = "depth")]
+        ("pick", "d3d11/pick.hlsl", c"pick", c"cs_5_0", &plain),
+        #[cfg(feature = "depth")]
+        ("pick_sample", "d3d11/pick.hlsl", c"pick_sample", c"cs_5_0", &plain),
+    ] {
+        let source = shader(file);
         let (mut code, mut errors) = (None, None);
         // SAFETY: the pointers are to live data for the length of the call.
         let result = unsafe {
@@ -78,9 +85,8 @@ fn direct3d(out: &Path) {
             std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec()
         };
         if result.is_err() {
-            panic!("quad.hlsl: {}", errors.as_ref().map(|blob| String::from_utf8_lossy(&bytes(blob)).into_owned()).unwrap_or_default());
+            panic!("{file}: {}", errors.as_ref().map(|blob| String::from_utf8_lossy(&bytes(blob)).into_owned()).unwrap_or_default());
         }
-        let name = format!("{}.dxbc", target.to_str().expect("ascii"));
-        fs::write(out.join(name), bytes(code.as_ref().expect("code"))).expect("write");
+        fs::write(out.join(format!("{name}.dxbc")), bytes(code.as_ref().expect("code"))).expect("write");
     }
 }

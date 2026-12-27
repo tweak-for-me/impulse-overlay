@@ -38,7 +38,7 @@ use storage::Mapping;
 use upload::{Surface, Uploads};
 
 pub use gpu::{GpuPriority, open_shared};
-pub use protocol::{Api, InputEvent, MAX_MARKS, MAX_REGIONS, Mark, Publication, Region, Sample, Sprite, WorldCopy};
+pub use protocol::{Api, InputEvent, MAX_MARKS, MAX_REGIONS, Mark, Pick, Publication, Region, Sample, Sprite, WorldCopy};
 pub use session::{Counters, Game, Timings, Waker};
 pub use tiles::{Tile, TileHistory};
 pub use types::{Error, Fence, Layer, Rect, Shared};

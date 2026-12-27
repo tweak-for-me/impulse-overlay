@@ -1,4 +1,6 @@
-//! Timed draws of one static atlas and a moving stand-in camera, without UI uploads.
+//! A point picked once and a fixed grid, seen by a moving camera.
+
+use camera::Depth;
 
 use overlay_host::{MAX_MARKS, Mark, Rect, WorldCopy};
 use std::{
@@ -19,6 +21,111 @@ use crate::{
 };
 
 const LIMIT: Duration = Duration::from_secs(4);
+
+pub fn depth(kind: Kind) -> Result<()> {
+    let mut game = Running(built::game()?.args([kind.name(), "15", "depth"]).stdout(Stdio::piped()).spawn()?);
+    let [matrix, _] = game.addresses()?;
+    let (mut host, window) = connect(kind, game.0.id())?;
+    let (width, height) = host.size();
+    let aspect = width as f32 / height as f32;
+
+    let (raw, uv, sample) = crate::game::depth_sample(aspect);
+    let view = Depth::of(&raw, aspect, false).ok_or("no depth projection")?;
+    let at = view.pick(uv, sample).ok_or("no surface")?;
+    let pixels = picture::atlas();
+    let marks = vec![Mark { at, from: 0, sprite: picture::DISC }];
+    host.show(&WorldCopy { matrix, marks, ..Default::default() })?;
+
+    let (mut left, mut right, mut worst) = (false, false, 0f32);
+    until(LIMIT, "a fixed mark on both sides of the screen", || {
+        if let Err(error) = host.update_atlas((picture::ATLAS, picture::ATLAS), None, &pixels) {
+            return Some(Err(error));
+        }
+        let [mark, target] = super::mark_and_target(&Shot::take(window).ok()?);
+        let ([x, y], [tx, ty]) = (mark?, target?);
+        worst = worst.max((x - tx).hypot(y - ty));
+        left |= tx < width as f32 / 3.;
+        right |= tx > width as f32 * 2. / 3.;
+        (left && right).then_some(Ok(()))
+    })??;
+    println!("{}: picked {at:?}, at most {worst:.2} px off", kind.name());
+    if worst > 1.5 {
+        return Err("the mark moved off the surface".into());
+    }
+    Ok(())
+}
+
+fn answer(host: &Host) -> Result<overlay_host::Pick> {
+    let start = Instant::now();
+    loop {
+        if let Some(result) = host.picked() {
+            return Ok(result);
+        }
+        let left = LIMIT.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(format!("pick timed out: {}", host.note()).into());
+        }
+        host.wait_for_input(left);
+    }
+}
+
+pub fn pick(mode: &crate::game::pick::Mode) -> Result<()> {
+    use crate::game::{POINT, pick::PIXEL};
+    use overlay_host::Pick;
+
+    let how = mode.name;
+    let mut game = Running(built::game()?.args(["pick", "20", how]).stdout(Stdio::piped()).spawn()?);
+    let [matrix, _] = game.addresses()?;
+    let (mut host, window) = connect(mode.kind, game.0.id())?;
+    host.pick(PIXEL)?;
+    if answer(&host)? != Pick::NoCamera {
+        return Err("picked without a camera".into());
+    }
+    let mut world = WorldCopy { matrix, flip: mode.upside_down, ..Default::default() };
+    host.show(&world)?;
+    host.pick([1, 1])?;
+    let empty = answer(&host)?;
+    if empty != Pick::Clear {
+        return Err(format!("cleared corner: {empty:?}").into());
+    }
+
+    let trace = host.timings();
+    trace.select(1);
+    let (mut times, mut latency) = (Vec::new(), Vec::new());
+    let mut at = [0.; 3];
+    let mut worst = 0f32;
+    for _ in 0..64 {
+        let start = Instant::now();
+        host.pick(PIXEL)?;
+        let pick = answer(&host)?;
+        latency.push(start.elapsed().as_nanos() as u64);
+        let Pick::Point(point) = pick else { return Err(format!("no point: {pick:?}").into()) };
+        at = point;
+        worst = worst.max(camera::length([0, 1, 2].map(|i| point[i] - POINT[i])));
+        times.extend(trace.drain().map(|sample| sample.ns));
+    }
+    trace.select(0);
+    if worst > 0.001 || times.is_empty() || trace.lost() != 0 || host.counters().drawn != 0 {
+        return Err(format!("pick without UI: {at:?}, worst {worst}, frames {}", times.len()).into());
+    }
+    println!("{how}, 64 picks, worst {worst:.6} units, {} Presents, CPU us mean p50 p95 p99 max {}", times.len(), distribution(times));
+    println!("Request to reply, us mean p50 p95 p99 max {}", distribution(latency));
+    let pixels = picture::atlas();
+    world.marks.push(Mark { at, from: 0, sprite: picture::DISC });
+    host.show(&world)?;
+    until(LIMIT, "picked point on the triangle", || {
+        if let Err(error) = host.update_atlas((picture::ATLAS, picture::ATLAS), None, &pixels) {
+            return Some(Err(error));
+        }
+        super::on_target(window).filter(|&off| off <= 1.5).map(Ok)
+    })??;
+    host.pick([0, 0])?;
+    host.pick(PIXEL)?;
+    if !matches!(answer(&host)?, Pick::Point(_)) {
+        return Err("new click did not supersede the previous one".into());
+    }
+    Ok(())
+}
 
 fn offset(index: usize) -> (i32, i32) {
     let i = index as i32;

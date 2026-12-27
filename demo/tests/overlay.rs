@@ -15,7 +15,7 @@ fn build() {
 
 fn cargo(what: &[&str]) {
     let mut cargo = Command::new(env!("CARGO"));
-    cargo.args(["build", "--quiet", "--features", "overlay-dll/world"]).args(what);
+    cargo.args(["build", "--quiet", "--features", "overlay-dll/depth"]).args(what);
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
     }
@@ -50,6 +50,18 @@ fn draws_in_d3d9() {
 #[test]
 fn draws_in_d3d9ex() {
     draws("d3d9ex");
+}
+
+#[test]
+fn picks_a_point_of_every_scene_before_any_marks_are_visible() {
+    build();
+    demo(&["check", "pick"]);
+}
+
+#[test]
+fn a_mark_from_analytic_depth_stays_put_as_the_camera_moves() {
+    build();
+    demo(&["check", "depth", "d3d11"]);
 }
 
 #[test]

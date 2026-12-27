@@ -1,6 +1,8 @@
 //! Marks on points of the game's world, seen by the camera of the very frame they go over.
 
 mod eye;
+#[cfg(feature = "depth")]
+mod pick;
 mod places;
 #[cfg(test)]
 mod tests;
@@ -19,6 +21,8 @@ pub struct World {
     version: u32,
     eye: Eye,
     places: Places,
+    #[cfg(feature = "depth")]
+    picking: Option<pick::Picking>,
 }
 
 impl World {
@@ -31,13 +35,11 @@ impl World {
         let mut shown = 0;
         if let (Some(clip), Some(picture)) = (clip, block.atlas.picture().filter(|picture| picture.serves(api))) {
             let atlas = [picture.width as f32, picture.height as f32];
-            let down = if world.flip { -1. } else { 1. };
             let seen = world.marks.iter().enumerate().filter_map(|(index, mark)| {
-                let [x, y] = clip.project(self.places.of(index, mark, world.from_lag)?)?;
+                let [x, y] = clip.screen(self.places.of(index, mark, world.from_lag)?, world.flip)?;
                 let sprite = &mark.sprite;
                 let [corner, extent, anchor] = [sprite.corner, sprite.size, sprite.anchor].map(|pair| pair.map(f32::from));
-                let point = [(1. + x) / 2. * size[0], (1. - down * y) / 2. * size[1]];
-                Quad::seen([point[0] - anchor[0], point[1] - anchor[1]], extent, size, corner, atlas)
+                Quad::seen([x * size[0] - anchor[0], y * size[1] - anchor[1]], extent, size, corner, atlas)
             });
             shown = scene.push(ATLAS, picture, seen);
         }

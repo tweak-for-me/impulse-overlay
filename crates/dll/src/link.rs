@@ -21,6 +21,8 @@ use crate::error::{Error, Result};
 
 pub struct Link {
     block: *const Block,
+    #[cfg(feature = "depth")]
+    extended: bool,
     host: HANDLE,
     events: HANDLE,
 }
@@ -36,7 +38,13 @@ impl Link {
         // SAFETY: the view outlives the mapping's handle, `Link` owns it until its drop.
         unsafe {
             let mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, &name)?;
-            let mut view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Block>());
+            let bytes = if cfg!(feature = "depth") { size_of::<protocol::Extended>() } else { size_of::<Block>() };
+            let mut view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
+            #[cfg(feature = "depth")]
+            let extended = !view.Value.is_null();
+            if view.Value.is_null() && bytes > size_of::<Block>() {
+                view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Block>());
+            }
             let full = !view.Value.is_null();
             if !full {
                 view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Header>());
@@ -53,7 +61,14 @@ impl Link {
                 let _ = UnmapViewOfFile(view);
                 return Err(Error::empty());
             }
-            let mut link = Self { block: view.Value.cast(), host: HANDLE::default(), events: HANDLE::default() };
+            let block = view.Value.cast::<Block>();
+            let mut link = Self {
+                block,
+                #[cfg(feature = "depth")]
+                extended: extended && (*block).features.load(Ordering::Relaxed) & Block::OFFERS_PICKS != 0,
+                host: HANDLE::default(),
+                events: HANDLE::default(),
+            };
             link.host = OpenProcess(PROCESS_SYNCHRONIZE, false, header.host_pid.load(Ordering::Relaxed))
                 .inspect_err(|error| link.fail(&format!("the host's process: {error}")))?;
             // Dead, though something still holds its block.
@@ -69,6 +84,12 @@ impl Link {
     pub fn block(&self) -> &Block {
         // SAFETY: mapped until the drop, any bytes make a valid block.
         unsafe { &*self.block }
+    }
+
+    #[cfg(feature = "depth")]
+    pub fn picks(&self) -> Option<&protocol::Picks> {
+        // SAFETY: both the mapped extent and the host offer were checked before acknowledging the extension.
+        self.extended.then(|| unsafe { &(*self.block.cast::<protocol::Extended>()).picks })
     }
 
     pub fn fail(&self, why: &str) {

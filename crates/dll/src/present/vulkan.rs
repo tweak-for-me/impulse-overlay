@@ -161,6 +161,8 @@ unsafe extern "system" fn present<const D: usize>(queue: vk::Queue, info: *const
             slice(info.p_wait_semaphores, info.wait_semaphore_count as usize),
         )
     };
+    #[cfg(feature = "depth")]
+    chains.iter().for_each(|chain| crate::draw::depth::presenting(chain.as_raw() as usize));
     // Rank all swap chains before consuming the Present's single set of waits.
     let candidates = chains.iter().zip(indices).filter_map(|(&id, &index)| Some((chains::target(id)?, index)));
     let area = |chain: &Chain| u64::from(chain.extent.width) * u64::from(chain.extent.height);
@@ -179,7 +181,10 @@ unsafe extern "system" fn present<const D: usize>(queue: vk::Queue, info: *const
     let instead = vk::PresentInfoKHR { wait_semaphore_count: 1, p_wait_semaphores: ours.as_ptr(), ..*info };
     // SAFETY: the game's own arguments, with its semaphores replaced once they are taken.
     let mut result = unsafe { original(queue, if ours.is_empty() { info } else { &instead }) };
-    if matches!(result, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR) {
+    let success = matches!(result, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR);
+    #[cfg(feature = "depth")]
+    crate::draw::depth::presented(success);
+    if success {
         for (at, &chain) in chains.iter().enumerate() {
             if !chains::known(chain) && chains::ask_for_another(chain) {
                 result = vk::Result::ERROR_OUT_OF_DATE_KHR;
@@ -281,6 +286,8 @@ unsafe extern "system" fn destroy_chain<const D: usize>(
 
 unsafe extern "system" fn destroy_device<const D: usize>(device: vk::Device, allocator: *const vk::AllocationCallbacks<'_>) {
     overlay::leave(|renderer| renderer.uses(device));
+    #[cfg(feature = "depth")]
+    crate::draw::vulkan::depth::leave(device);
     if let Some(original) = HOOKS[D].destroy_device.get() {
         // SAFETY: the game's own arguments.
         unsafe { original(device, allocator) }

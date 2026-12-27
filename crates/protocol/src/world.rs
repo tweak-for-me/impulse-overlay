@@ -26,8 +26,8 @@ pub struct World {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldCopy {
-    /// The address of the camera's view-projection matrix, 0 for none. None while the host looks for it: the copies the DLL makes
-    /// would look live too.
+    /// The address of the camera's view-projection matrix, 0 for none, with the lowest bit set for one of doubles.
+    /// None while the host looks for it: the copies the DLL makes would look live too.
     pub matrix: u64,
     /// The matrix's y grows down the screen.
     pub flip: bool,
@@ -71,6 +71,13 @@ impl World {
             cells.iter().zip(mark.words()).for_each(|(cell, word)| cell.store(word, Relaxed));
         }
         self.version.store((version | 1).wrapping_add(1), Release);
+    }
+
+    /// A new mark list need not invalidate a camera from a complete snapshot.
+    pub fn same_camera(&self, copy: &WorldCopy) -> bool {
+        self.matrix.load(Relaxed) == copy.matrix
+            && (self.flip.load(Relaxed) != 0) == copy.flip
+            && self.lag.load(Relaxed).min(MAX_LAG) == copy.lag
     }
 
     /// `known`: the version `copy` is of.
@@ -134,6 +141,18 @@ mod tests {
         world.write(&WorldCopy { lag: u32::MAX, ..marks(2000) });
         world.read(&mut known, &mut copy);
         assert_eq!((copy.marks.len(), copy.lag), (MAX_MARKS, MAX_LAG));
+    }
+
+    #[test]
+    fn republishing_marks_does_not_invalidate_a_pick() {
+        let world = world();
+        let saved = marks(1);
+        world.write(&marks(2));
+        assert!(world.same_camera(&saved));
+        for changed in [WorldCopy { matrix: 0, ..marks(2) }, WorldCopy { lag: 0, ..marks(2) }, WorldCopy { flip: false, ..marks(2) }] {
+            world.write(&changed);
+            assert!(!world.same_camera(&saved));
+        }
     }
 
     #[test]

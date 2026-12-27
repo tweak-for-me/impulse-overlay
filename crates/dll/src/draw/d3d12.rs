@@ -1,5 +1,7 @@
 //! Direct3D 12: a command list of ours on the queue the swap chain presents from.
 
+#[cfg(feature = "depth")]
+mod depth;
 mod queue;
 
 use std::mem::{ManuallyDrop, transmute_copy};
@@ -78,7 +80,8 @@ impl Renderer {
                 device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &lists[0].allocator, None::<&ID3D12PipelineState>)?;
             list.Close()?;
             let root = device.CreateRootSignature(0, VERTEX)?;
-            let (quads, quads_at) = quad_buffer(&device)?;
+            let size = (TURNS * MAX_QUADS * size_of::<Quad>()) as u64;
+            let quads = buffer(&device, D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_STATE_GENERIC_READ)?;
             let pictures: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&heap(
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                 PLACES as u32,
@@ -94,8 +97,8 @@ impl Renderer {
                 stride: picture_stride(&device),
                 pictures,
                 quads_gpu: quads.GetGPUVirtualAddress(),
+                quads_at: mapped(&quads)?,
                 _quads: quads,
-                quads_at,
                 list,
                 lists,
                 turns: Turns::default(),
@@ -227,10 +230,10 @@ fn open(device: &ID3D12Device, pictures: &ID3D12DescriptorHeap, batch: &Batch, s
     Ok(textures)
 }
 
-fn quad_buffer(device: &ID3D12Device) -> Result<(ID3D12Resource, *mut Quad)> {
+fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, size: u64, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-        Width: (TURNS * MAX_QUADS * size_of::<Quad>()) as u64,
+        Width: size,
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
@@ -238,16 +241,19 @@ fn quad_buffer(device: &ID3D12Device) -> Result<(ID3D12Resource, *mut Quad)> {
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
-    let upload = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
-    let (mut buffer, mut at): (Option<ID3D12Resource>, _) = (None, std::ptr::null_mut());
-    // SAFETY: an upload heap stays mapped as long as it lives.
-    unsafe {
-        let state = D3D12_RESOURCE_STATE_GENERIC_READ;
-        device.CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut buffer)?;
-        let buffer = buffer.ok_or_else(Error::empty)?;
-        buffer.Map(0, None, Some(&mut at))?;
-        Ok((buffer, at.cast()))
-    }
+    let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+    let mut buffer = None;
+    // SAFETY: the description lives through the call.
+    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut buffer)? };
+    buffer.ok_or_else(Error::empty)
+}
+
+/// Of a heap the CPU sees: it stays mapped as long as it lives.
+fn mapped<T>(buffer: &ID3D12Resource) -> Result<*mut T> {
+    let mut at = std::ptr::null_mut();
+    // SAFETY: the caller's buffer, whole.
+    unsafe { buffer.Map(0, None, Some(&mut at))? };
+    Ok(at.cast())
 }
 
 fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, format: DXGI_FORMAT) -> Result<ID3D12PipelineState> {
@@ -291,10 +297,19 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, format: DXGI_FORM
 }
 
 fn transition(resource: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
+    part_transition(resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after)
+}
+
+fn part_transition(
+    resource: &ID3D12Resource,
+    part: u32,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> D3D12_RESOURCE_BARRIER {
     let transition = D3D12_RESOURCE_TRANSITION_BARRIER {
         // SAFETY: a borrowed pointer: the barrier does not release it.
         pResource: unsafe { transmute_copy(resource) },
-        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+        Subresource: part,
         StateBefore: before,
         StateAfter: after,
     };

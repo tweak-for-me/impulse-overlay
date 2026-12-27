@@ -183,7 +183,8 @@ impl Driver {
         unsafe { Device::load_with(|name| self.function(device, name), device) }
     }
 
-    fn function(&self, device: vk::Device, name: &CStr) -> *const c_void {
+    /// Null when the driver has none.
+    pub fn function(&self, device: vk::Device, name: &CStr) -> *const c_void {
         // SAFETY: a live device of this driver.
         unsafe { (self.device_function)(device, name.as_ptr()) }.map_or(null(), |function| function as *const c_void)
     }

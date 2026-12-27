@@ -1,3 +1,5 @@
+pub(super) mod pick;
+
 use std::mem::{ManuallyDrop, transmute_copy};
 
 use windows::{
@@ -107,10 +109,8 @@ impl Game {
         }
         Ok(())
     }
-}
 
-impl super::Game for Game {
-    fn frame(&mut self, target: RECT) -> Result<()> {
+    fn show(&mut self, target: RECT, scene: impl FnOnce(&ID3D12GraphicsCommandList)) -> Result<()> {
         // SAFETY: live objects of one device; `finish` freed the allocator.
         unsafe {
             let index = self.chain.GetCurrentBackBufferIndex();
@@ -120,6 +120,7 @@ impl super::Game for Game {
             self.device.CreateRenderTargetView(&buffer, None, view);
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;
+            scene(&self.list);
             self.list.ResourceBarrier(&[transition(&buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
             self.list.ClearRenderTargetView(view, &CLEAR, None);
             self.list.ClearRenderTargetView(view, &TARGET, Some(&[target]));
@@ -132,6 +133,12 @@ impl super::Game for Game {
         }
         self.finish()?;
         self.check_errors()
+    }
+}
+
+impl super::Game for Game {
+    fn frame(&mut self, target: RECT) -> Result<()> {
+        self.show(target, |_| ())
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {

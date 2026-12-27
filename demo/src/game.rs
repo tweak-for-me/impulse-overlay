@@ -7,7 +7,9 @@ mod d3d12;
 mod d3d9;
 pub mod load;
 mod opengl;
+pub mod pick;
 mod scene;
+mod shader;
 pub mod talk;
 mod vulkan;
 
@@ -37,7 +39,7 @@ use crate::Result;
 /// Red, green, blue.
 pub const CLEAR: [f32; 4] = [0.2, 0.4, 0.6, 1.0];
 pub const TARGET: [f32; 4] = [0., 1., 0., 1.];
-pub use scene::AT;
+pub use scene::{AT, POINT, depth_sample};
 /// Of one shape: a camera is known by it.
 pub const FIXED: (u32, u32) = (900, 560);
 const SIZES: [(u32, u32); 2] = [FIXED, (720, 448)];
@@ -124,11 +126,12 @@ pub enum Mode {
     Talk,
     Fixed,
     Grid,
+    Depth,
 }
 
 impl Mode {
     fn fixed(self) -> bool {
-        matches!(self, Self::Fixed | Self::Grid)
+        matches!(self, Self::Fixed | Self::Grid | Self::Depth)
     }
 }
 
@@ -144,8 +147,7 @@ pub fn run(kind: Kind, time: Duration, mode: Mode) -> Result<()> {
     let started = Instant::now();
     let mut resizes = 0;
     let mut scene = scene::Scene::new();
-    let grid = mode == Mode::Grid;
-    if grid || mode == Mode::Normal {
+    if matches!(mode, Mode::Grid | Mode::Normal | Mode::Depth) {
         use std::io::Write;
         let [matrix, thing] = scene.addresses();
         writeln!(std::io::stdout(), "{matrix} {thing}")?;
@@ -167,7 +169,7 @@ pub fn run(kind: Kind, time: Duration, mode: Mode) -> Result<()> {
             side.frame(RECT { left: 0, top: 0, right: 8, bottom: 8 })?;
         }
         let size = SIZES[resizes as usize % SIZES.len()];
-        game.frame(scene.step(started.elapsed().as_secs_f32(), size, grid))?;
+        game.frame(scene.step(started.elapsed().as_secs_f32(), size, mode))?;
     }
     Ok(())
 }

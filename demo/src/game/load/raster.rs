@@ -5,11 +5,7 @@ use std::mem::transmute_copy;
 
 use windows::{
     Win32::Graphics::{
-        Direct3D::{
-            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
-            ID3DBlob,
-        },
+        Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob},
         Direct3D12::*,
         Dxgi::DXGI_SWAP_CHAIN_DESC1,
     },
@@ -71,34 +67,8 @@ impl Raster {
     }
 }
 
-pub(super) fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
-    let (mut code, mut errors) = (None, None);
-    // SAFETY: the pointers are to live data for the length of the call.
-    let result = unsafe {
-        D3DCompile(
-            SOURCE.as_ptr().cast(),
-            SOURCE.len(),
-            s!("raster.hlsl"),
-            None,
-            None,
-            entry,
-            target,
-            D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    match (result, code) {
-        (Ok(()), Some(code)) => Ok(code),
-        (result, _) => {
-            let text = errors.as_ref().map(|errors| String::from_utf8_lossy(bytes(errors)).into_owned()).unwrap_or_default();
-            Err(format!("raster.hlsl: {result:?} {text}").into())
-        }
-    }
-}
+pub(super) use crate::game::shader::bytes;
 
-pub(super) fn bytes(blob: &ID3DBlob) -> &[u8] {
-    // SAFETY: a blob's pointer and size describe its own memory.
-    unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+pub(super) fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
+    crate::game::shader::compile(SOURCE, entry, target)
 }

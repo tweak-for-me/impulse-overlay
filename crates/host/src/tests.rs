@@ -78,6 +78,27 @@ fn marks_need_a_renderer_that_draws_them() -> Result<()> {
 }
 
 #[test]
+fn a_pick_needs_a_dll_and_an_api_with_depth() -> Result<()> {
+    let host = Host::connect(target(47))?;
+    assert!(host.pick([0, 0]).is_err());
+    let features = &host.session.block().features;
+    assert_eq!(features.load(Relaxed), protocol::Block::OFFERS_PICKS);
+    features.store(protocol::Block::WORLD, Relaxed);
+    ready(&host, Api::D3D11, 0);
+    assert!(host.pick([0, 0]).is_err());
+    features.store(protocol::Block::WORLD | protocol::Block::DEPTH, Relaxed);
+    assert!(host.pick([640, 0]).is_err());
+    assert!(host.pick([0, 480]).is_err());
+    host.pick([639, 479])?;
+    assert!(host.picked().is_none());
+    ready(&host, Api::Vulkan, 0);
+    host.pick([0, 0])?;
+    ready(&host, Api::OpenGl, 0);
+    assert!(host.pick([0, 0]).is_err());
+    Ok(())
+}
+
+#[test]
 fn cpu_updates_preserve_the_last_picture_and_leave_the_atlas_alone() -> Result<()> {
     let mut host = Host::with_options(target(2), "test.dll", Options { force_pixels: true, ..Options::default() })?;
     let size = (2, 2);

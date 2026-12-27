@@ -39,6 +39,60 @@ fn populate(world: &mut WorldCopy, count: usize) {
     }
 }
 
+#[cfg(feature = "depth")]
+#[test]
+fn only_a_fresh_camera_can_pick_even_when_the_mark_is_still_visible() {
+    let (block, mut matrix, mut world) = fixture();
+    let (mut ours, mut scene) = (World::default(), Scene::default());
+    let aspect = FRAME[0] / FRAME[1];
+    *matrix = Pose { at: [1., 0., 0.], turn: [0.; 3], fov: 90. }.matrix(aspect);
+    populate(&mut world, 1);
+    block.world.write(&world);
+    ours.show(&block, Api::D3D12, FRAME, &mut scene);
+    assert!(ours.eye.depth(&world, aspect).is_some());
+    world.lag = 1;
+    assert!(ours.eye.depth(&world, aspect).is_none());
+    world.lag = 0;
+    *matrix = [0.; 16];
+    scene.clear(&block);
+    ours.show(&block, Api::D3D12, FRAME, &mut scene);
+    assert_eq!(scene.quads.len(), 1);
+    assert!(ours.eye.depth(&world, aspect).is_none());
+}
+
+#[test]
+fn a_camera_of_doubles_shows_the_marks_where_one_of_floats_does() {
+    let (block, matrix, mut world) = fixture();
+    let (mut ours, mut scene) = (World::default(), Scene::default());
+    let doubles = Box::new(matrix.map(f64::from));
+    populate(&mut world, 40);
+    let mut places = [world.matrix, (doubles.as_ptr() as usize | camera::DOUBLES) as u64].map(|address| {
+        world.matrix = address;
+        block.world.write(&world);
+        lay_out(&mut ours, &mut scene, &block);
+        scene.quads.iter().map(|quad| quad.place).collect::<Vec<_>>()
+    });
+    assert_eq!(places[0].len(), 40);
+    assert_eq!(std::mem::take(&mut places[0]), places[1]);
+}
+
+#[cfg(all(feature = "depth", target_pointer_width = "32"))]
+#[test]
+fn a_camera_address_must_fit_with_or_without_marks() {
+    let (block, mut matrix, mut world) = fixture();
+    let (mut ours, mut scene) = (World::default(), Scene::default());
+    let aspect = FRAME[0] / FRAME[1];
+    *matrix = Pose { at: [1., 0., 0.], turn: [0.; 3], fov: 90. }.matrix(aspect);
+    world.matrix |= 1 << 32;
+    for count in [0, 1] {
+        populate(&mut world, count);
+        block.world.write(&world);
+        ours.show(&block, Api::D3D12, FRAME, &mut scene);
+        assert!(ours.eye.depth(&world, aspect).is_none());
+        assert!(scene.quads.is_empty());
+    }
+}
+
 #[test]
 fn a_turn_and_a_shorter_list_move_every_visible_anchor() {
     let (block, mut matrix, mut world) = fixture();

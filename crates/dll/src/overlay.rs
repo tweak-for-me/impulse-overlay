@@ -48,7 +48,10 @@ struct Overlay {
 pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) {
     let link = Arc::new(link);
     WINDOW.store(0, Ordering::Release);
-    link.block().features.store(if cfg!(feature = "world") { Block::WORLD } else { 0 }, Ordering::Relaxed);
+    let features = if cfg!(feature = "world") { Block::WORLD } else { 0 };
+    #[cfg(feature = "depth")]
+    let features = features | if link.picks().is_some() { Block::DEPTH } else { 0 };
+    link.block().features.store(features, Ordering::Relaxed);
     link.block().header.status.store(Status::Hooked as u32, Ordering::Release);
     *OVERLAY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Overlay {
         renderer: None,
@@ -179,6 +182,14 @@ impl Overlay {
         // Marks below, the UI above.
         #[cfg(feature = "world")]
         self.world.show(block, api, size, &mut self.scene);
+        #[cfg(feature = "depth")]
+        if let Some(picks) = self.link.picks()
+            && let Some(request) = picks.pending()
+            && let Some(result) = self.world.pick(block, request, frame, target, renderer)
+        {
+            picks.answer(request, result);
+            self.link.tell();
+        }
         if !input::silent() {
             self.ui.show(block, api, size, &mut self.scene);
         }

@@ -30,9 +30,9 @@ const WAITS: usize = 16;
 const BANKS: usize = protocol::SLOTS as usize;
 
 pub struct Renderer {
-    device: Arc<Device>,
-    driver: &'static Driver,
-    queue: vk::Queue,
+    pub(super) device: Arc<Device>,
+    pub(super) driver: &'static Driver,
+    pub(super) queue: vk::Queue,
     family: u32,
     format: vk::Format,
     pipeline: Pipeline,

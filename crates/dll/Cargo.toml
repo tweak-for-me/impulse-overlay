@@ -13,6 +13,8 @@ doctest = false
 [features]
 # Marks: the game's camera and the places of things, read in each frame drawn. Off, no memory of the game's own is read.
 world = ["dep:camera"]
+# The point under a pixel, out of the game's own depth. Off until the first click.
+depth = ["world"]
 
 [lints]
 workspace = true

@@ -2,6 +2,7 @@
 //! another device.
 
 pub(super) mod load;
+pub(super) mod pick;
 
 use std::slice::from_ref;
 
@@ -65,10 +66,16 @@ pub struct Game {
 
 impl Base {
     fn new(window: HWND) -> Result<Self> {
+        Self::with(window, false)
+    }
+
+    /// `passes`: without render pass objects, as newer games draw.
+    fn with(window: HWND, passes: bool) -> Result<Self> {
         // SAFETY: live objects; every description lives through its call.
         unsafe {
             let entry = Entry::load()?;
-            let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
+            let version = if passes { vk::API_VERSION_1_3 } else { vk::API_VERSION_1_1 };
+            let app = vk::ApplicationInfo::default().api_version(version);
             let extensions = [khr::surface::NAME.as_ptr(), khr::win32_surface::NAME.as_ptr()];
             let desc = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&extensions);
             let runtime = Runtime { instance: entry.create_instance(&desc, None)?, entry };
@@ -79,7 +86,11 @@ impl Base {
             let count = families.first().ok_or("no queues")?.queue_count.min(2);
             let queues = [vk::DeviceQueueCreateInfo::default().queue_priorities(&[1.; 2][..count as usize])];
             let extensions = [khr::swapchain::NAME.as_ptr()];
-            let desc = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions);
+            let mut desc = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions);
+            let mut feature = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
+            if passes {
+                desc = desc.push_next(&mut feature);
+            }
             let device = instance.create_device(gpu, &desc, None)?;
             let mut base = Self {
                 chains: khr::swapchain::Device::new(instance, &device),
@@ -169,8 +180,12 @@ impl Drop for Game {
 
 impl Game {
     pub fn new(window: HWND) -> Result<Self> {
+        Self::with(window, false)
+    }
+
+    fn with(window: HWND, passes: bool) -> Result<Self> {
         let mut game = Self {
-            base: Base::new(window)?,
+            base: Base::with(window, passes)?,
             window,
             list: vk::CommandBuffer::null(),
             target: vk::Buffer::null(),
@@ -199,7 +214,7 @@ impl Game {
         Ok(game)
     }
 
-    fn draw(&self, image: vk::Image, target: RECT) -> Result<()> {
+    fn draw(&self, image: vk::Image, target: RECT, scene: impl FnOnce(&Self)) -> Result<()> {
         let (device, list) = (&self.base.device, self.list);
         let (copy, end) = (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
         let (written, shown) = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR);
@@ -221,6 +236,7 @@ impl Game {
         // SAFETY: live objects of one device; the GPU is done with the list.
         unsafe {
             device.begin_command_buffer(list, &vk::CommandBufferBeginInfo::default())?;
+            scene(self);
             device.cmd_fill_buffer(list, self.target, 0, vk::WHOLE_SIZE, GREEN);
             device.cmd_pipeline_barrier(list, copy, copy, none, &[filled], &[], &[before]);
             device.cmd_clear_color_image(list, image, written, &clear, &[COLOUR]);
@@ -243,10 +259,8 @@ impl Game {
             Ok(device.queue_submit(self.base.queue, &[submit], vk::Fence::null())?)
         }
     }
-}
 
-impl super::Game for Game {
-    fn frame(&mut self, target: RECT) -> Result<()> {
+    fn show(&mut self, target: RECT, scene: impl FnOnce(&Self)) -> Result<()> {
         let base = &self.base;
         // SAFETY: live objects of one device.
         unsafe {
@@ -255,7 +269,7 @@ impl super::Game for Game {
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return self.base.make_chain(),
                 Err(error) => return Err(error.into()),
             };
-            self.draw(base.images[index as usize], target)?;
+            self.draw(base.images[index as usize], target, scene)?;
             let desc = vk::PresentInfoKHR::default()
                 .wait_semaphores(from_ref(&self.drawn))
                 .swapchains(from_ref(&base.chain))
@@ -269,6 +283,12 @@ impl super::Game for Game {
                 Err(error) => Err(error.into()),
             }
         }
+    }
+}
+
+impl super::Game for Game {
+    fn frame(&mut self, target: RECT) -> Result<()> {
+        self.show(target, |_| ())
     }
 
     fn resize(&mut self, _: u32, _: u32) -> Result<()> {

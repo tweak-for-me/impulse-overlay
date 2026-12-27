@@ -4,6 +4,7 @@ mod input;
 mod layer;
 mod layout;
 mod note;
+mod pick;
 pub mod pixels;
 mod timing;
 mod world;
@@ -14,6 +15,7 @@ pub use input::Input;
 pub use layer::{Layer, LayerState, Picture};
 pub use layout::{Layout, LayoutCopy, MAX_REGIONS, Region};
 pub use note::Note;
+pub use pick::{Pick, Picks, Request};
 pub use timing::{Publication, Sample, Timings};
 pub use types::InputEvent;
 pub use world::{MAX_MARKS, Mark, Sprite, World, WorldCopy};
@@ -83,7 +85,7 @@ pub struct Block {
     pub format: AtomicU32,
     /// Marks in the last frame.
     pub shown: AtomicU32,
-    /// What it was built with, known before its status: `WORLD`.
+    /// Host offer at startup, then DLL capabilities before Hooked.
     pub features: AtomicU32,
     pub presents: AtomicU64,
     pub drawn: AtomicU64,
@@ -110,9 +112,20 @@ pub struct Block {
     vulkan_copy_limit: AtomicU64,
 }
 
+/// An optional tail. A 0.1.0 host maps only `Block`; a 0.1.0 DLL ignores the offer.
+#[repr(C)]
+pub struct Extended {
+    pub block: Block,
+    pub picks: Picks,
+}
+
+const _: () = assert!(std::mem::offset_of!(Extended, picks) == 72_152 && size_of::<Extended>() == 72_440);
+
 impl Block {
-    /// It reads the game's camera and draws marks.
+    /// Bit 31 offered a shorter experimental mailbox without the miss note.
+    pub const OFFERS_PICKS: u32 = 1 << 30;
     pub const WORLD: u32 = 1;
+    pub const DEPTH: u32 = 2;
 
     pub fn set_vulkan_copy_limit(&self, width: u32, height: u32) {
         self.vulkan_copy_limit.store((u64::from(width) << 32) | u64::from(height), std::sync::atomic::Ordering::Relaxed);

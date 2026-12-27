@@ -2,6 +2,21 @@
 
 The release workflow publishes the section of the tag's version, which must match the one in `Cargo.toml`. What is not released yet waits in `Unreleased` on top.
 
+## [Unreleased]
+
+- `Host::pick` and `Host::picked` give the point of the world under a pixel, out of the game's own depth: Direct3D 11 with MSAA too, Direct3D 12 with either kind of barriers, and Vulkan. Dynamic resolution, generated frames and Unity's upside-down picture are no obstacle. Needs the DLL feature `depth` and the game's camera. Nothing waits for the GPU, and nothing of the game's drawing is looked at before the first request.
+- `World::aim` shows where a mark would go: a ring that wraps the relief under a pixel and stays under it whatever the camera does, with the distance beside it. Past `Aim::reach` it shows nothing: scenery has a depth too. `Host::aim` does the same. `Aim::button` and `Host::hide_button` keep one mouse button out of the game's raw input meanwhile.
+- `overlay-camera` can place a world mark from a screen position and a matching depth sample, including reversed Z.
+- `overlay-scan` prefers the orientation of most live views over a reflection in water, and a matrix with reversed depth over its copy with the usual one.
+- Marks and picks work in Unreal 5 games: `overlay-scan` finds a matrix of doubles too, and the DLL reads it. The lowest bit of `WorldCopy::matrix` says it is one.
+- `overlay-scan` leaves out a matrix relative to the metre the camera is in: marks went along with the player.
+- `overlay-scan` takes a third of the processor time, on one core and behind the game's own threads, and no longer makes the game's unused memory resident.
+- `Memory::paths_to` gives the ways to a camera that was found, as text to keep. With them `Memory::find_camera` finds it at once, without a turn, after a restart of the game or when the game moved it. It has a new first argument, `&[]` for none, `shape` ends the search with `None`, `ready` in place of `scanned` holds the scans, and after the camera it gives the other places the game has it in, for `paths_to`.
+- `Overlay::world` of `overlay-sdk` puts marks on points of the game's world: it finds the camera, follows it, and finds it again when it is lost. `World::view` tells where the camera is and looks, `World::pick` the point under a pixel. It searches the game's memory while someone plays, `Start::InPlay`, or at once, `Start::Now`, and gives up after a minute. `Event::Sight` says how the search goes, and gives the ways to the camera to keep.
+- `Overlay::over` shows a world's marks too, in its window over the game with nothing in it. `Window::show_marks` of `overlay-window` moves parts of one atlas without a repaint. `Overlay::hide_from_capture` keeps that window out of recordings, `World::frame` tells the size of the game's frame.
+- `Sprite::anchor` may lie outside its sprite: a label goes beside its mark.
+- Under Proton, a second window of the game no longer keeps the mouse and the keyboard from the overlay for up to a second.
+
 ## [0.1.1] - 2026-12-27
 
 - Direct3D 12 games such as Ravenswatch no longer crash when the DLL comes. It looks into Direct3D on Windows' software adapter now, away from the game's GPU.

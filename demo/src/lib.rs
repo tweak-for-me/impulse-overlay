@@ -1,10 +1,10 @@
 //! The overlay without Impulse.
 //! `demo attach <exe|pid> [seconds]` - a test picture in a running game.
-//! `demo mark <exe|pid> [seconds]` - marks on the ground of its world. Turn the camera until it is found. F6 a mark ahead, F7 and F8
-//!  a frame less or more between the camera's change and its picture.
+//! `demo mark <exe|pid> [seconds]` - turn the camera until it is found. F5 marks the surface at the crosshair, F6 a point ahead, F7 and
+//!  F8 adjust the camera lag.
 //! `demo input <exe|pid> [seconds]` - a card to drag with the game's mouse. F9 takes the input and gives it back.
 //! `demo over <exe|pid> [seconds]` - the same card in a window of ours over the game, nothing in it.
-//! `demo check <api|input|over|sdk api|sdk over>` - the overlay against a window of ours, pixels included.
+//! `demo check <api|input|over|sdk api|sdk over|depth api|pick <scene>>` - the overlay against a window of ours, pixels included.
 //! `demo bench <api> [seconds]` - CPU time per attempt in a fixed window, seconds per workload.
 //! `demo load <d3d12|d3d11|vulkan> [seconds] [passes] [card|1080p|1440p|2160p]` - frame time and GPU backlog under sustained shader load.
 //! `demo load over [seconds] [passes] [size]` - the price of a window over a game in front, on the whole screen.
@@ -46,6 +46,10 @@ pub fn run() -> Result<()> {
         ["check", "input"] => check::input::run(),
         ["check", "over"] => check::over::run(),
         ["check", "sdk", way] => check::sdk::run(way),
+        ["check", "depth", kind] => check::marks::depth(Kind::parse(kind)?),
+        ["check", "pick"] => game::pick::MODES.iter().try_for_each(check::marks::pick),
+        ["check", "pick", how] => check::marks::pick(game::pick::Mode::parse(how)?),
+        ["game", "pick", _, how] => game::pick::run(seconds(2, Duration::ZERO)?, game::pick::Mode::parse(how)?),
         ["check", kind] => check::run(Kind::parse(kind)?),
         ["bench", kind, ..] => check::bench::run(Kind::parse(kind)?, seconds(2, Duration::from_secs(4))?, None),
         ["marks", api] => check::marks::run(Kind::parse(api)?),
@@ -57,6 +61,7 @@ pub fn run() -> Result<()> {
             check::bench::transfer::run(mode, phase, seconds(3, Duration::from_secs(4))?, config)
         }
         ["game", api, _, "grid"] => game::run(Kind::parse(api)?, seconds(2, Duration::ZERO)?, game::Mode::Grid),
+        ["game", api, _, "depth"] => game::run(Kind::parse(api)?, seconds(2, Duration::ZERO)?, game::Mode::Depth),
         ["load", "over", ..] => {
             let options = args.get(3..).filter(|options| !options.is_empty()).unwrap_or(&["40", "1080p"]);
             let config = game::load::Config::parse(Kind::D3D11, options)?;
@@ -75,8 +80,8 @@ pub fn run() -> Result<()> {
         ["game", kind, _, "talk"] => game::run(Kind::parse(kind)?, seconds(2, Duration::ZERO)?, game::Mode::Talk),
         ["game", kind, ..] => game::run(Kind::parse(kind)?, seconds(2, Duration::from_secs(3600))?, game::Mode::Normal),
         _ => {
-            let names = Kind::names();
-            Err(format!("demo attach|mark|input|input-pad|over <exe|pid> [seconds] | check <{names}|input|over|sdk <{names}|over>> | game|bench <{names}> [seconds] | regions <api> [check|seconds] | marks <d3d11|d3d12|vulkan> | gpu <d3d11|d3d12|vulkan> <bare|direct|sync|dcomp|hybrid> [seconds] | upload <sync|async> <sparse|full> [seconds] [passes] [size] | load <d3d12|d3d11|vulkan|over> [seconds] [passes] [card|1080p|1440p|2160p]")
+            let (names, scenes) = (Kind::names(), game::pick::Mode::names());
+            Err(format!("demo attach|mark|input|input-pad|over <exe|pid> [seconds] | check <{names}|input|over|sdk <{names}|over>|depth <{names}>|pick <{scenes}>> | game|bench <{names}> [seconds] | regions <api> [check|seconds] | marks <d3d11|d3d12|vulkan> | gpu <d3d11|d3d12|vulkan> <bare|direct|sync|dcomp|hybrid> [seconds] | upload <sync|async> <sparse|full> [seconds] [passes] [size] | load <d3d12|d3d11|vulkan|over> [seconds] [passes] [card|1080p|1440p|2160p]")
                 .into())
         }
     }

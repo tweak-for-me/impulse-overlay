@@ -17,14 +17,35 @@ const BRIDGE: Duration = Duration::from_millis(100);
 pub struct Eye {
     matrix: u64,
     reader: Reader,
+    /// As it was read for this Present's marks.
+    raw: Option<[f32; 16]>,
     /// The newest first.
     past: VecDeque<Clip>,
     seen: Option<Instant>,
 }
 
 impl Eye {
-    /// Once per frame. `None` while there is no camera to trust.
+    fn read(&mut self) -> Option<[f32; 16]> {
+        let address = usize::try_from(self.matrix).ok()?;
+        match camera::doubles(address) {
+            Some(address) => self.reader.read(address).map(camera::narrow),
+            None => self.reader.read(address),
+        }
+    }
+
+    /// A bridged or stabilized matrix cannot be paired with a depth sample.
+    #[cfg(feature = "depth")]
+    pub fn depth(&mut self, world: &WorldCopy, aspect: f32) -> Option<camera::Depth> {
+        if world.matrix == 0 || world.lag != 0 {
+            return None;
+        }
+        let raw = self.raw.or_else(|| self.read())?;
+        camera::Depth::of(&raw, aspect, world.flip)
+    }
+
+    /// Once per frame. Only the display projection may come from a previous frame.
     pub fn see(&mut self, world: &WorldCopy, aspect: f32) -> Option<Clip> {
+        self.raw = None;
         if self.matrix != world.matrix {
             *self = Self { matrix: world.matrix, ..Default::default() };
         }
@@ -32,7 +53,8 @@ impl Eye {
             return None;
         }
         let lag = world.lag as usize;
-        let clip = self.reader.read(world.matrix as usize).and_then(|m| Camera::of(&m, aspect)).map(|camera| camera.clip);
+        self.raw = self.read();
+        let clip = self.raw.as_ref().and_then(|m| Camera::of(m, aspect)).map(|camera| camera.clip);
         if clip.is_some() {
             self.seen = Some(Instant::now());
         }
@@ -41,6 +63,6 @@ impl Eye {
             self.past.push_front(clip);
             self.past.truncate(lag + 1);
         }
-        self.seen.is_some_and(|seen| seen.elapsed() < BRIDGE).then(|| self.past.get(lag).or(self.past.back()).copied())?
+        self.seen.filter(|seen| seen.elapsed() < BRIDGE).and_then(|_| self.past.get(lag).or(self.past.back()).copied())
     }
 }

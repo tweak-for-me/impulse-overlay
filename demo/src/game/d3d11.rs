@@ -1,3 +1,5 @@
+pub(super) mod pick;
+
 use windows::{
     Win32::{
         Foundation::{HMODULE, HWND, RECT},

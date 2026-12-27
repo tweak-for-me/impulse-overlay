@@ -1,5 +1,7 @@
 //! Direct3D 11: our own device state swapped in for one draw, the game's put back whole.
 
+#[cfg(feature = "depth")]
+mod depth;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +40,36 @@ pub struct Renderer {
     events: Vec<ID3D11Query>,
     submitted: u64,
     completed: u64,
+}
+
+struct Locked<'a> {
+    lock: &'a Option<ID3D11Multithread>,
+    context: &'a ID3D11DeviceContext1,
+    game: Option<ID3DDeviceContextState>,
+}
+
+impl<'a> Locked<'a> {
+    fn enter(lock: &'a Option<ID3D11Multithread>, context: &'a ID3D11DeviceContext1, state: &ID3DDeviceContextState) -> Self {
+        let mut game = None;
+        // SAFETY: the guard leaves the same context, of the state's device, on the same thread.
+        unsafe {
+            lock.iter().for_each(|lock| lock.Enter());
+            context.SwapDeviceContextState(state, Some(&mut game));
+        }
+        Self { lock, context, game }
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the game's state belongs to this context, still locked.
+        unsafe {
+            if let Some(game) = &self.game {
+                self.context.SwapDeviceContextState(game, None);
+            }
+            self.lock.iter().for_each(|lock| lock.Leave());
+        }
+    }
 }
 
 struct Surface {
@@ -197,15 +229,7 @@ impl Renderer {
     }
 
     fn in_own_state(&self, act: impl FnOnce(&ID3D11DeviceContext1)) {
-        let mut game = None;
-        // SAFETY: both states belong to the context's device.
-        unsafe {
-            self.lock.iter().for_each(|lock| lock.Enter());
-            self.context.SwapDeviceContextState(&self.state, Some(&mut game));
-            act(&self.context);
-            self.context.SwapDeviceContextState(game.as_ref(), None);
-            self.lock.iter().for_each(|lock| lock.Leave());
-        }
+        act(Locked::enter(&self.lock, &self.context, &self.state).context);
     }
 
     fn open(&self, batch: &Batch) -> Result<Surface> {

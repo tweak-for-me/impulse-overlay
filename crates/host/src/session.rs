@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{Block, Picture, Status, VERSION};
+use protocol::{Block, Extended, Picture, Status, VERSION};
 use windows::{
     Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID},
@@ -25,7 +25,7 @@ use windows::{
 use crate::{Api, Error, Host, InputEvent, Result, WorldCopy};
 
 pub(crate) struct Session {
-    block: NonNull<Block>,
+    block: NonNull<Extended>,
     _mapping: Owned<HANDLE>,
     call: Owned<HANDLE>,
     events: Waker,
@@ -94,23 +94,25 @@ impl Session {
             return Err("expected a nonzero PID and renderer basename".into());
         }
         let mut id = LUID::default();
-        // SAFETY: the mapping is fresh, Block-sized and zeroed. No fallible setup between mapping the view and owning it.
+        // SAFETY: the mapping is fresh, Extended-sized and zeroed. No fallible setup between mapping the view and owning it.
         let session = unsafe {
             AllocateLocallyUniqueId(&mut id)?;
             let name = HSTRING::from(protocol::block_name(pid));
-            let mapping = Owned::new(CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size_of::<Block>() as u32, &name)?);
+            let mapping =
+                Owned::new(CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size_of::<Extended>() as u32, &name)?);
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 return Err(Error::Busy.into());
             }
             let call = Owned::new(CreateEventW(None, false, false, &HSTRING::from(protocol::attach_name(pid, renderer)))?);
             let events = CreateEventW(None, false, false, &HSTRING::from(protocol::input_name(pid)))?;
             let events = Waker(Arc::new(OwnedHandle::from_raw_handle(events.0)));
-            let view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Block>());
+            let view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Extended>());
             let block = NonNull::new(view.Value.cast()).ok_or_else(windows::core::Error::from_thread)?;
             Self { block, _mapping: mapping, call, events, surfaces: 0 }
         };
         let block = session.block();
         block.session.store((id.HighPart as u64) << 32 | u64::from(id.LowPart), Relaxed);
+        block.features.store(Block::OFFERS_PICKS, Relaxed);
         block.header.host_pid.store(std::process::id(), Relaxed);
         Ok(session)
     }
@@ -120,9 +122,13 @@ impl Session {
         self.wake()
     }
 
-    pub fn block(&self) -> &Block {
+    fn shared(&self) -> &Extended {
         // SAFETY: mapped until drop. Only atomic fields are shared with the renderer.
         unsafe { self.block.as_ref() }
+    }
+
+    pub fn block(&self) -> &Block {
+        &self.shared().block
     }
 
     pub fn target(&self) -> Result<(Api, u64)> {
@@ -254,6 +260,24 @@ impl Host {
         }
         block.world.write(world);
         Ok(())
+    }
+
+    /// Asks for the point of the world under a pixel of the frame, from the top left. A new question replaces the one before.
+    /// `show` must have given the camera, with no lag.
+    pub fn pick(&self, [x, y]: [u32; 2]) -> Result<()> {
+        let frame = self.game()?.ok_or("no frame")?;
+        if !matches!(frame.api, Api::D3D11 | Api::D3D12 | Api::Vulkan) || self.session.block().features.load(Relaxed) & Block::DEPTH == 0 {
+            return Err("picking needs D3D11, D3D12 or Vulkan and overlay-dll built with depth".into());
+        }
+        if x >= frame.width || y >= frame.height {
+            return Err("pixel outside the frame".into());
+        }
+        self.session.shared().picks.ask([x.try_into()?, y.try_into()?]).ok_or_else(|| "no more pick numbers".into())
+    }
+
+    /// The latest request's result, or `None` until answered. A paused game may not present again.
+    pub fn picked(&self) -> Option<crate::Pick> {
+        self.session.shared().picks.result()
     }
 
     pub fn take_input(&self, take: bool) -> Result<()> {

@@ -6,9 +6,9 @@ use std::{
 };
 
 use camera::Vec3;
-use overlay_host::{Mark, WorldCopy};
+use overlay_host::{Mark, Pick, WorldCopy};
 use overlay_scan::Memory;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_F6, VK_F7, VK_F8};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_F5, VK_F6, VK_F7, VK_F8};
 
 use crate::{Report, Result, game::Kind, host::Host, picture};
 
@@ -18,6 +18,8 @@ const STEP: f32 = 2.;
 /// The grid lies this far under the camera: a person's height in metres.
 const DOWN: f32 = 1.7;
 const AHEAD: f32 = 5.;
+/// What F5 picks, in quarters of the screen. The centre alone would not tell depth that lies upside down.
+const CLICKS: [[u32; 2]; 3] = [[2, 2], [1, 3], [3, 1]];
 
 /// In a game a grid, in a stand-in the one thing of its world, by the address of its place.
 pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()> {
@@ -37,7 +39,8 @@ pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()
     println!("camera at {matrix:x} after {:.1?}", started.elapsed());
 
     let mut world = WorldCopy { matrix: matrix as u64, ..Default::default() };
-    let (mut up, mut keys, mut report) = ([0.; 3], [false; 3], Report::new(&host));
+    let (mut up, mut keys, mut report) = ([0.; 3], [false; 4], Report::new(&host));
+    let (mut clicks, mut picking) = (Vec::new(), None);
     while started.elapsed() < time {
         host.update_atlas((picture::ATLAS, picture::ATLAS), None, &pixels)?;
         let before = world.clone();
@@ -61,9 +64,34 @@ pub fn run(pid: u32, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<()
         if pressed(VK_F8, &mut keys[2]) {
             world.lag += 1;
         }
+        if let Some(click) = picking
+            && let Some(result) = host.picked()
+        {
+            picking = None;
+            let eye = memory.camera(matrix, aspect(&host)).and_then(|camera| camera.at);
+            let far = |at: Vec3| eye.map(|eye| camera::length([0, 1, 2].map(|i| at[i] - eye[i])));
+            if let Pick::Point(at) = result {
+                println!("surface at {click:?}: {at:?}, {:.1?} away", far(at));
+                world.marks.push(mark(at));
+            } else {
+                println!("surface at {click:?}: {result:?}");
+            }
+        }
         if world != before {
             println!("{} marks, lag {}, flip {}", world.marks.len(), world.lag, world.flip);
             host.show(&world)?;
+        }
+        if stand_in.is_none() && pressed(VK_F5, &mut keys[3]) {
+            clicks.extend(CLICKS);
+        }
+        if picking.is_none()
+            && let Some(click) = clicks.pop()
+        {
+            let (width, height) = host.size();
+            match host.pick([width * click[0] / 4, height * click[1] / 4]) {
+                Ok(()) => picking = Some(click),
+                Err(error) => println!("{error}"),
+            }
         }
         report.tick(&host);
         sleep(Duration::from_millis(16));

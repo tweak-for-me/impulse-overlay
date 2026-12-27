@@ -23,7 +23,7 @@ use windows::{
 };
 
 use super::{
-    library::{class_module, function, lies_in, pointer_on_disk},
+    library::{class_module, function, lies_in, pointer_on_disk, wine},
     memory::words,
 };
 use crate::error::{Error, Result};
@@ -125,7 +125,7 @@ pub fn d3d12_queue(device: &ID3D12Device) -> Result<ID3D12CommandQueue> {
     Ok(unsafe { device.CreateCommandQueue(&desc) }?)
 }
 
-/// A swap chain without a window, to look into. `device`: a D3D11 device or a D3D12 queue. Of ten bits, as `space` needs it: resized
+/// A swap chain that shows nothing, to look into. `device`: a D3D11 device or a D3D12 queue. Of ten bits, as `space` needs it: resized
 /// later, the EA app's overlay takes it for the game's, and the game loses its device.
 pub fn small_chain(device: &IUnknown) -> Result<IDXGISwapChain1> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -139,8 +139,17 @@ pub fn small_chain(device: &IUnknown) -> Result<IDXGISwapChain1> {
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         ..Default::default()
     };
+    let factory = factory()?;
     // SAFETY: a live device or queue.
-    behind_proxy(unsafe { factory()?.CreateSwapChainForComposition(device, &desc, None) }?)
+    let chain = unsafe {
+        if wine() {
+            // It makes none without a window. Nothing is ever shown in this one.
+            factory.CreateSwapChainForHwnd(device, GetDesktopWindow(), &desc, None, None)
+        } else {
+            factory.CreateSwapChainForComposition(device, &desc, None)
+        }
+    };
+    behind_proxy(chain?)
 }
 
 fn factory() -> Result<IDXGIFactory4> {

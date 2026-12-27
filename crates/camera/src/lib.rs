@@ -1,6 +1,22 @@
 //! A camera in any engine, by its view-projection matrix: how to tell one from other numbers, and where it shows a point.
 
+mod depth;
+
+pub use depth::Depth;
+
 pub type Vec3 = [f32; 3];
+
+/// Set in the address of a matrix of doubles, where it is free. Unreal 5 has its world in those: its floats are relative to the camera.
+pub const DOUBLES: usize = 1;
+
+/// Where the doubles lie, `None` for a matrix of floats.
+pub fn doubles(address: usize) -> Option<usize> {
+    (address & DOUBLES != 0).then_some(address & !DOUBLES)
+}
+
+pub fn narrow(m: [f64; 16]) -> [f32; 16] {
+    m.map(|value| value as f32)
+}
 
 /// A view-projection matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +36,7 @@ pub struct Camera {
     pub up: Vec3,
 }
 
+#[inline]
 pub fn dot(a: Vec3, b: Vec3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -28,7 +45,49 @@ pub fn length(a: Vec3) -> f32 {
     dot(a, a).sqrt()
 }
 
+/// Whether the numbers hold a facing, as rows and as columns. Almost no other memory does: a search asks this before the rest.
+#[inline]
+pub fn facings(m: impl Fn(usize) -> f32) -> [bool; 2] {
+    [[3, 7, 11], [12, 13, 14]].map(|at| {
+        let facing = at.map(&m);
+        (dot(facing, facing) - 1.).abs() < 2e-3
+    })
+}
+
+fn axis([x, y, z, _]: [f32; 4]) -> Vec3 {
+    [x, y, z]
+}
+
 impl Clip {
+    fn layouts(m: &[f32; 16]) -> impl Iterator<Item = Self> {
+        let [rows, columns] = facings(|i| m[i]);
+        [rows.then_some(false), columns.then_some(true)].into_iter().flatten().map(|columns| Self { m: *m, columns })
+    }
+
+    fn fits(&self, aspect: f32) -> bool {
+        let (right, up, forward) = (axis(self.part(0)), axis(self.part(1)), axis(self.part(3)));
+        let (wide, tall) = (length(right), length(up));
+        let square = |a: Vec3, b: Vec3, size: f32| dot(a, b).abs() < 5e-3 * size;
+        (0.2..12.).contains(&wide)
+            && (tall / wide / aspect - 1.).abs() < 0.01
+            && square(right, forward, wide)
+            && square(up, forward, tall)
+            && square(right, up, wide * tall)
+            && self.m.iter().all(|value| value.is_finite())
+    }
+
+    /// TAA jitters the picture off centre each frame and resolves it away.
+    fn stabilized(mut self) -> Self {
+        let w = self.part(3);
+        let forward = axis(w);
+        for i in 0..2 {
+            let part = self.part(i);
+            let skew = dot(axis(part), forward) / dot(forward, forward);
+            self.set_part(i, std::array::from_fn(|j| part[j] - skew * w[j]));
+        }
+        self
+    }
+
     /// The four factors of clip coordinate `i`.
     fn part(&self, i: usize) -> [f32; 4] {
         std::array::from_fn(|j| self.m[self.slot(i, j)])
@@ -53,41 +112,33 @@ impl Clip {
         let w = clip(3);
         (w > 1e-3).then(|| [clip(0) / w, clip(1) / w])
     }
+
+    /// From the top left (0, 0) to the bottom right (1, 1), not clipped. `flip`: matrix Y grows down.
+    #[inline]
+    pub fn screen(&self, point: Vec3, flip: bool) -> Option<[f32; 2]> {
+        let [x, y] = self.project(point)?;
+        Some([(1. + x) * 0.5, (1. + vertical(flip) * y) * 0.5])
+    }
+}
+
+fn vertical(flip: bool) -> f32 {
+    if flip { 1. } else { -1. }
 }
 
 impl Camera {
     /// The matrix's w part is a unit vector, where the camera looks. Its x and y are square to that and to each other, their
     /// lengths keep the screen's aspect, and the camera is where all three are zero.
     pub fn of(m: &[f32; 16], aspect: f32) -> Option<Self> {
-        let unit = |a: f32, b: f32, c: f32| (a * a + b * b + c * c - 1.).abs() < 2e-3;
-        let rows = unit(m[3], m[7], m[11]).then_some(false);
-        let columns = unit(m[12], m[13], m[14]).then_some(true);
-        [rows, columns].into_iter().flatten().find_map(|columns| Self::laid(Clip { m: *m, columns }, aspect))
-    }
-
-    fn laid(mut clip: Clip, aspect: f32) -> Option<Self> {
-        let axis = |[x, y, z, _]: [f32; 4]| [x, y, z];
-        let w = clip.part(3);
+        let mut layouts = Clip::layouts(m).filter(|raw| raw.fits(aspect));
+        let first = layouts.next()?;
+        // Two plausible layouts: agree with the picker if only one has a usable Z row.
+        let raw = match layouts.next() {
+            Some(other) if Depth::from_clip(first, false).is_none() && Depth::from_clip(other, false).is_some() => other,
+            _ => first,
+        };
+        let clip = raw.stabilized();
+        let (x, y, w) = (clip.part(0), clip.part(1), clip.part(3));
         let forward = axis(w);
-        let (right, up) = (axis(clip.part(0)), axis(clip.part(1)));
-        let (wide, tall) = (length(right), length(up));
-        let square = |a: Vec3, b: Vec3, size: f32| dot(a, b).abs() < 5e-3 * size;
-        let good = (0.2..12.).contains(&wide)
-            && (tall / wide / aspect - 1.).abs() < 0.01
-            && square(right, forward, wide)
-            && square(up, forward, tall)
-            && square(right, up, wide * tall)
-            && clip.m.iter().all(|value| value.is_finite());
-        if !good {
-            return None;
-        }
-        // TAA jitters the picture off centre each frame and resolves it away: take that skew out.
-        for i in 0..2 {
-            let part = clip.part(i);
-            let skew = dot(axis(part), forward) / dot(forward, forward);
-            clip.set_part(i, std::array::from_fn(|j| part[j] - skew * w[j]));
-        }
-        let (x, y) = (clip.part(0), clip.part(1));
         let (a, b) = (x[3] / dot(axis(x), axis(x)), y[3] / dot(axis(y), axis(y)));
         let at = [0, 1, 2].map(|i| -(a * x[i] + b * y[i] + w[3] * forward[i]));
         Some(Self { clip, forward, at: (length(at) > 1e-2).then_some(at), up: axis(y) })

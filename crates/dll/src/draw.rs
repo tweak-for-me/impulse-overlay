@@ -3,6 +3,8 @@
 mod d3d11;
 mod d3d12;
 pub mod d3d9;
+#[cfg(feature = "depth")]
+pub mod depth;
 mod frame;
 pub mod hdr;
 pub mod opengl;
