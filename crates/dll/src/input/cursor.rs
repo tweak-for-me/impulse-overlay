@@ -48,8 +48,8 @@ static SET: OnceLock<Set> = OnceLock::new();
 /// A game that hides the cursor every frame is this far below zero after minutes.
 const STEPS: usize = 1 << 16;
 
-/// As the game believes it to be, while the host has it. Not locked through a change of the real one: hooks hear of it, and a
-/// game's own may ask for the cursor.
+/// As the game believes it to be, while the host has it. Never locked through a call of the real functions: another overlay's hook
+/// there may ask for the cursor and come back to us, as the EA app's does.
 static GAME: Mutex<Option<Game>> = Mutex::new(None);
 
 #[derive(Clone, Copy)]
@@ -137,9 +137,7 @@ pub fn forget() {
 
 /// On the window's thread.
 pub fn give_back(window: HWND) {
-    // Locked until all is back: what another thread asks for meanwhile comes after.
-    let mut saved = self::game();
-    let Some(game) = *saved else { return };
+    let Some(game) = *self::game() else { return };
     // SAFETY: plain calls.
     let front = unsafe {
         set_class(window, game.class as isize);
@@ -154,8 +152,16 @@ pub fn give_back(window: HWND) {
         }
         let _ = real_clip(game.clip.as_ref());
     }
-    *saved = None;
-    drop(saved);
+    // What another thread has asked for meanwhile comes after.
+    let late = self::game().take();
+    if front && let Some(late) = late {
+        if late.at != game.at {
+            let _ = real_move(late.at.x, late.at.y);
+        }
+        if late.clip != game.clip {
+            let _ = real_clip(late.clip.as_ref());
+        }
+    }
     if let Some(previous) = game.capture {
         // SAFETY: never reclaim capture from another window after a focus change.
         unsafe {
@@ -257,11 +263,10 @@ unsafe extern "system" fn shape() -> HCURSOR {
 }
 
 unsafe extern "system" fn info(out: *mut CURSORINFO) -> BOOL {
-    let game = game();
     // SAFETY: Windows checks the caller's structure and its size first.
     let ok = INFO.get().map_or(BOOL(0), |original| unsafe { original(out) });
     if ok.as_bool()
-        && let Some(game) = *game
+        && let Some(game) = *game()
         && let Some(flags) = memory::read_u32(out as usize + std::mem::offset_of!(CURSORINFO, flags))
     {
         let shown = if game.shown >= 0 && flags & CURSOR_SUPPRESSED.0 == 0 { CURSOR_SHOWING.0 } else { 0 };
@@ -276,11 +281,10 @@ unsafe extern "system" fn info(out: *mut CURSORINFO) -> BOOL {
 }
 
 unsafe extern "system" fn get_clip(out: *mut RECT) -> BOOL {
-    let game = game();
     // SAFETY: Windows checks the caller's rectangle.
     let ok = GET_CLIP.get().map_or(BOOL(0), |original| unsafe { original(out) });
     if ok.as_bool()
-        && let Some(clip) = game.and_then(|game| game.clip)
+        && let Some(clip) = game().and_then(|game| game.clip)
     {
         // SAFETY: the output Windows just filled.
         unsafe { out.write_unaligned(clip) };
@@ -289,11 +293,10 @@ unsafe extern "system" fn get_clip(out: *mut RECT) -> BOOL {
 }
 
 unsafe extern "system" fn get_pos(at: *mut POINT) -> BOOL {
-    let game = game();
     // Windows fills it first: a bad pointer fails there.
     let answer = real_pos(at);
     if answer.as_bool()
-        && let Some(game) = game.as_ref()
+        && let Some(game) = *game()
     {
         // SAFETY: just written to.
         unsafe { *at = game.at };
@@ -302,13 +305,11 @@ unsafe extern "system" fn get_pos(at: *mut POINT) -> BOOL {
 }
 
 unsafe extern "system" fn set_pos(x: i32, y: i32) -> BOOL {
-    match game().as_mut() {
-        Some(game) => {
-            (game.at, game.moved) = (POINT { x, y }, true);
-            BOOL(1)
-        }
-        None => real_move(x, y),
+    if let Some(game) = game().as_mut() {
+        (game.at, game.moved) = (POINT { x, y }, true);
+        return BOOL(1);
     }
+    real_move(x, y)
 }
 
 unsafe extern "system" fn clip(area: *const RECT) -> BOOL {
@@ -330,23 +331,97 @@ unsafe extern "system" fn clip(area: *const RECT) -> BOOL {
 }
 
 unsafe extern "system" fn show_cursor(show: BOOL) -> i32 {
-    match of_this_thread(&mut game()) {
-        Some(game) => {
-            game.shown = game.shown.saturating_add(if show.as_bool() { 1 } else { -1 });
-            game.shown
-        }
-        None => real_show(show.as_bool()),
+    if let Some(game) = of_this_thread(&mut game()) {
+        game.shown = game.shown.saturating_add(if show.as_bool() { 1 } else { -1 });
+        return game.shown;
     }
+    real_show(show.as_bool())
 }
 
 unsafe extern "system" fn set(shape: HCURSOR) -> HCURSOR {
-    match of_this_thread(&mut game()) {
-        Some(game) => std::mem::replace(&mut game.shape, shape),
-        None => real_set(shape),
+    if let Some(game) = of_this_thread(&mut game()) {
+        return std::mem::replace(&mut game.shape, shape);
     }
+    real_set(shape)
 }
 
 fn of_this_thread(game: &mut Option<Game>) -> Option<&mut Game> {
     // SAFETY: a plain query.
     game.as_mut().filter(|game| game.thread == unsafe { GetCurrentThreadId() })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::Cell,
+        sync::{
+            atomic::{AtomicI32, Ordering::SeqCst},
+            mpsc::channel,
+        },
+        time::Duration,
+    };
+
+    use super::*;
+
+    fn everything() {
+        let (mut at, mut area) = (POINT::default(), RECT::default());
+        let mut about = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        // SAFETY: outputs of the types asked for.
+        unsafe {
+            let _ = (shape(), info(&mut about), get_clip(&mut area), get_pos(&mut at), captured());
+            let _ = (show_cursor(true.into()), show_cursor(false.into()));
+            let _ = (set_pos(1, 2), clip(&area), set(HCURSOR::default()));
+        }
+    }
+
+    /// From inside of ours.
+    fn asks() {
+        thread_local!(static ASKING: Cell<bool> = const { Cell::new(false) });
+        if !ASKING.replace(true) {
+            everything();
+            ASKING.set(false);
+        }
+    }
+
+    macro_rules! theirs {
+        ($($slot:ident = fn($($name:ident: $type:ty),*) -> $answer:ty { $value:expr })*) => {
+            $({
+                unsafe extern "system" fn theirs($($name: $type),*) -> $answer {
+                    asks();
+                    $value
+                }
+                let _ = $slot.set(theirs);
+            })*
+        };
+    }
+
+    #[test]
+    fn another_overlays_hook_may_ask_for_the_cursor_from_inside_of_ours() {
+        fn count(by: i32) -> i32 {
+            static SHOWN: AtomicI32 = AtomicI32::new(0);
+            SHOWN.fetch_add(by, SeqCst) + by
+        }
+        theirs! {
+            SHAPE = fn() -> HCURSOR { HCURSOR::default() }
+            INFO = fn(_out: *mut CURSORINFO) -> BOOL { true.into() }
+            GET_CLIP = fn(_out: *mut RECT) -> BOOL { true.into() }
+            CAPTURED = fn() -> HWND { HWND::default() }
+            GET_POS = fn(_at: *mut POINT) -> BOOL { true.into() }
+            SET_POS = fn(_x: i32, _y: i32) -> BOOL { true.into() }
+            CLIP = fn(_area: *const RECT) -> BOOL { true.into() }
+            SHOW = fn(show: BOOL) -> i32 { count(if show.as_bool() { 1 } else { -1 }) }
+            SET = fn(shape: HCURSOR) -> HCURSOR { shape }
+        }
+        let (done, waits) = channel();
+        std::thread::spawn(move || {
+            everything();
+            take(HWND::default(), 0);
+            everything();
+            give_back(HWND::default());
+            everything();
+            done.send(())
+        });
+        assert!(waits.recv_timeout(Duration::from_secs(10)).is_ok(), "waits for itself");
+        assert!(game().is_none());
+    }
 }

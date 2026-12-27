@@ -80,7 +80,8 @@ impl Back {
 
     /// With our context current: what it draws lands in the texture.
     pub fn target(&mut self, gl: &Gl, size: (i32, i32)) {
-        for id in take(&mut *GONE.lock().unwrap_or_else(PoisonError::into_inner)) {
+        let gone = take(&mut *GONE.lock().unwrap_or_else(PoisonError::into_inner));
+        for id in gone {
             // SAFETY: our context is current; a name it does not know is no error.
             unsafe { (gl.glDeleteTextures)(1, &id) };
         }

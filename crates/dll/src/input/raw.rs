@@ -34,7 +34,7 @@ type Register = unsafe extern "system" fn(*const RAWINPUTDEVICE, u32, u32) -> BO
 const SIZE: u32 = size_of::<RAWINPUTDEVICE>() as u32;
 
 static REGISTER: OnceLock<Register> = OnceLock::new();
-/// While taken: what to register afterwards. Locked through every registration: the game's other threads make them too.
+/// While taken: what to register afterwards. Never locked through a registration: another's hook there may come back to us.
 static LATER: Mutex<Option<Devices>> = Mutex::new(None);
 
 /// Usages the game wants to know the comings and goings of, a bit for each. Windows never tells of this flag, so one registered
@@ -138,7 +138,8 @@ unsafe fn keep_devices(data: *mut u8, capacity: usize, count: u32) -> (u32, usiz
 
 /// On the window's thread. What is `held` goes up for the game first: it will not see it happen.
 pub fn take(window: HWND, held: &[bool; 256]) {
-    let mut later = later();
+    // What the game asks for from here on waits.
+    *later() = Some(Devices(Vec::new()));
     release::reset();
     let mut devices = registered();
     devices.retain(|device| {
@@ -151,15 +152,29 @@ pub fn take(window: HWND, held: &[bool; 256]) {
         }
         release::post(device, window, held);
     }
-    *later = Some(Devices(devices));
+    if let Some(later) = later().as_mut() {
+        devices.retain(|device| later.0.iter().all(|newer| newer.usUsage != device.usUsage));
+        later.0.append(&mut devices);
+    }
 }
 
 pub fn give_back() {
-    let mut later = later();
-    // One by one: a window may be gone, and the rest still counts.
-    for device in later.take().iter().flat_map(|devices| &devices.0) {
-        real_register(&[*device]);
+    // One by one: a window may be gone, and the rest still counts. The game may ask for another meanwhile.
+    let mut back = Vec::new();
+    while let Some(device) = next(&back) {
+        real_register(&[device]);
+        back.push(device);
     }
+}
+
+/// The game has everything `back` when there is none.
+fn next(back: &[RAWINPUTDEVICE]) -> Option<RAWINPUTDEVICE> {
+    let mut later = later();
+    let next = later.as_ref()?.0.iter().find(|device| !back.contains(device)).copied();
+    if next.is_none() {
+        *later = None;
+    }
+    next
 }
 
 fn registered() -> Vec<RAWINPUTDEVICE> {
@@ -200,7 +215,6 @@ fn real_register(devices: &[RAWINPUTDEVICE]) -> bool {
 }
 
 unsafe extern "system" fn register(devices: *const RAWINPUTDEVICE, count: u32, size: u32) -> BOOL {
-    let mut later = later();
     let Some(original) = REGISTER.get() else { return BOOL(0) };
     // SAFETY: only the original call sees unchecked arguments.
     let forward = || unsafe { original(devices, count, size) };
@@ -213,28 +227,62 @@ unsafe extern "system" fn register(devices: *const RAWINPUTDEVICE, count: u32, s
     if memory::bytes(devices as usize, bytes).is_none() {
         return forward();
     }
-    let Some(later) = later.as_mut() else {
-        let answer = forward();
-        if answer.as_bool() {
-            asked.iter().for_each(note);
-        }
-        return answer;
-    };
-    asked.retain(|device| {
-        if !is_ours(device) {
-            return true;
-        }
-        note(device);
-        later.0.retain(|before| before.usUsage != device.usUsage);
-        later.0.push(*device);
-        false
+    let kept = later().as_mut().map(|later| {
+        asked.retain(|device| {
+            if !is_ours(device) {
+                return true;
+            }
+            note(device);
+            later.0.retain(|before| before.usUsage != device.usUsage);
+            later.0.push(*device);
+            false
+        });
     });
-    (asked.is_empty() || real_register(&asked)).into()
+    if kept.is_some() {
+        return (asked.is_empty() || real_register(&asked)).into();
+    }
+    let answer = forward();
+    if answer.as_bool() {
+        asked.iter().for_each(note);
+    }
+    answer
 }
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::Input::{RAWINPUTDEVICE_FLAGS, RIDEV_INPUTSINK, RIDEV_NOLEGACY};
+
     use super::*;
+
+    #[test]
+    fn what_the_game_asks_for_while_it_gets_its_devices_back_comes_last() {
+        static SEEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        fn ask(flags: RAWINPUTDEVICE_FLAGS) {
+            let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: flags, ..Default::default() };
+            // SAFETY: one live device.
+            assert!(unsafe { register(&mouse, 1, SIZE) }.as_bool());
+        }
+        unsafe extern "system" fn theirs(devices: *const RAWINPUTDEVICE, _: u32, _: u32) -> BOOL {
+            // SAFETY: one live device, as below.
+            let flags = unsafe { (*devices).dwFlags };
+            SEEN.lock().unwrap_or_else(PoisonError::into_inner).push(flags.0);
+            if flags == RIDEV_NOLEGACY {
+                ask(RIDEV_INPUTSINK);
+            }
+            true.into()
+        }
+        let _ = REGISTER.set(theirs);
+        let (done, waits) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            *later() = Some(Devices(Vec::new()));
+            ask(RIDEV_NOLEGACY);
+            give_back();
+            done.send(())
+        });
+        assert!(waits.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "waits for itself");
+        assert_eq!(*SEEN.lock().unwrap_or_else(PoisonError::into_inner), [RIDEV_NOLEGACY.0, RIDEV_INPUTSINK.0]);
+        assert!(later().is_none());
+    }
 
     #[test]
     fn buffered_input_keeps_unrelated_hid_packets() {
