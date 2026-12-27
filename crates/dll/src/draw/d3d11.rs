@@ -24,8 +24,8 @@ pub struct Renderer {
     device: ID3D11Device,
     device1: ID3D11Device1,
     context: ID3D11DeviceContext1,
-    /// The game may draw from another thread too.
-    lock: ID3D11Multithread,
+    /// The game may draw from another thread too. A device made for one thread has none.
+    lock: Option<ID3D11Multithread>,
     /// Shaders and fixed state, set once. No target stays in it: it would keep the game from resizing.
     state: ID3DDeviceContextState,
     quads: ID3D11Buffer,
@@ -60,7 +60,7 @@ impl Renderer {
                 None,
                 Some(&mut state),
             )?;
-            let (quads, lock) = (quad_buffer(&device)?, context.cast()?);
+            let (quads, lock) = (quad_buffer(&device)?, context.cast().ok());
             let state = state.ok_or_else(Error::empty)?;
             let mut output = None;
             let desc = D3D11_BUFFER_DESC { ByteWidth: 16, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
@@ -198,11 +198,11 @@ impl Renderer {
         let mut game = None;
         // SAFETY: both states belong to the context's device.
         unsafe {
-            self.lock.Enter();
+            self.lock.iter().for_each(|lock| lock.Enter());
             self.context.SwapDeviceContextState(&self.state, Some(&mut game));
             act(&self.context);
             self.context.SwapDeviceContextState(game.as_ref(), None);
-            self.lock.Leave();
+            self.lock.iter().for_each(|lock| lock.Leave());
         }
     }
 

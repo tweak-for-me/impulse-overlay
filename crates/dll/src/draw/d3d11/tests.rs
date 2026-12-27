@@ -8,20 +8,19 @@ use windows::Win32::{
 
 #[test]
 fn paper_white_and_premultiplied_alpha() -> Result<()> {
+    paint(D3D11_CREATE_DEVICE_FLAG(0))
+}
+
+#[test]
+fn a_game_that_promised_one_thread_is_drawn_into() -> Result<()> {
+    paint(D3D11_CREATE_DEVICE_SINGLETHREADED)
+}
+
+fn paint(flags: D3D11_CREATE_DEVICE_FLAG) -> Result<()> {
     let mut device = None;
     // SAFETY: private software device, single-sampled textures of one row and four pixels.
     unsafe {
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_WARP,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_FLAG(0),
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            None,
-        )?;
+        D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
         let device = device.ok_or_else(Error::empty)?;
         let mut renderer = Renderer::new(device.clone())?;
         let desc = D3D11_TEXTURE2D_DESC {
