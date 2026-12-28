@@ -8,7 +8,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::{
     Running, clear, find, mark_and_target, on_target,
-    sdk::{heard, open},
+    sdk::{heard, open, own_window},
     until,
 };
 use crate::{
@@ -80,6 +80,43 @@ pub fn pick(mode: &Mode) -> Result<()> {
     let corner = until(LIMIT, "the sky", || picked(&world, &events, [1, 1]).ok().filter(|pick| *pick == Pick::Sky));
     println!("world pick {}: {off:.3} off", mode.name);
     if off > 0.1 { Err(format!("{point:?} is not {POINT:?}").into()) } else { corner.map(drop) }
+}
+
+/// In a window over the game: no DLL, and nothing to pick a point with.
+pub fn over() -> Result<()> {
+    let mut game = Running(built::game()?.args(["pick", "30", "d3d11"]).stdout(Stdio::piped()).spawn()?);
+    let [matrix, _] = game.addresses()?;
+    let (overlay, events) = open(game.0.id(), true)?;
+    let world = overlay.world(Memory::of(game.0.id())?.paths_to(&[matrix as usize])?, Start::InPlay)?;
+    sight(&events, "the camera", |sight| (*sight == Sight::Found).then_some(()))?;
+    mark(&world);
+    let marked = || mark_and_target(&Shot::take(own_window()?).ok()?)[0];
+    // The camera walks on between a look at the mark and one at the camera.
+    let on = |point| {
+        let mut way = Vec::new();
+        until(LIMIT, "a mark on its point", || {
+            way.push(world.view()?.pixel(point)?);
+            let seen = marked()?;
+            way.iter().any(|at| (seen[0] - at[0]).hypot(seen[1] - at[1]) < 1.5).then_some(())
+        })
+    };
+    on(POINT)?;
+    let other = [POINT[0], POINT[1] + 3., POINT[2] - 2.];
+    world.marks([Mark { at: other, sprite: picture::DISC }]);
+    on(other)?;
+    if picked(&world, &events, PIXEL)? != Pick::Unsupported {
+        return Err("picked over the game".into());
+    }
+    if world.frame() != overlay_window::Game::of(game.0.id())?.area().map(|area| (area.width, area.height)) {
+        return Err(format!("the game's frame is not {:?}", world.frame()).into());
+    }
+    let card = overlay.layer(0);
+    card.show([0, 0], overlay_sdk::Pixels { size: (4, 4), bgra: vec![255; 64], damage: None });
+    on(other)?;
+    drop(world);
+    until(LIMIT, "no mark after its world", || marked().is_none().then_some(()))?;
+    println!("world over: ok");
+    Ok(())
 }
 
 fn mark(world: &World) {

@@ -19,6 +19,7 @@
 
 mod canvas;
 mod game;
+mod marks;
 pub mod place;
 #[cfg(test)]
 mod tests;
@@ -26,7 +27,8 @@ mod window;
 
 pub use game::{Area, Game};
 pub use gpu::GpuPriority;
-pub use types::{Error, Fence, InputEvent, Layer, Rect, Shared};
+pub use marks::{Atlas, Place};
+pub use types::{Error, Fence, InputEvent, Layer, Rect, Shared, Sprite};
 pub use window::{Waker, Window};
 pub use windows::Win32::{Foundation::HWND, Graphics::Direct3D11::ID3D11Device};
 

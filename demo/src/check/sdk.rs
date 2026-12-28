@@ -144,12 +144,32 @@ fn ended(events: &Receiver<Event>, expected: std::result::Result<(), Error>) -> 
 pub fn open(pid: u32, over: bool) -> Result<(Overlay, Receiver<Event>)> {
     let (tell, events) = mpsc::channel();
     let tell = move |event| drop(tell.send(event));
+    if over {
+        return Ok((Overlay::over(pid, tell)?, events));
+    }
     let dll = Dll::at(built::file(built::DLL, false)?);
     let dll = match built::file(built::DLL, true) {
         Ok(x86) => dll.or_x86(x86),
         Err(_) => dll,
     };
-    Ok((if over { Overlay::over(pid, tell)? } else { Overlay::inside(pid, dll, tell)? }, events))
+    Ok((Overlay::inside(pid, dll, tell)?, events))
+}
+
+/// Of this process, over a game.
+pub fn own_window() -> Option<HWND> {
+    let mut last = None;
+    loop {
+        // SAFETY: plain queries.
+        unsafe {
+            let window = FindWindowExW(None, last, w!("overlay-window"), None).ok()?;
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, Some(&mut owner));
+            if owner == process::id() {
+                return Some(window);
+            }
+            last = Some(window);
+        }
+    }
 }
 
 impl Stand {
@@ -159,22 +179,7 @@ impl Stand {
 
     /// Where the layers are: the game's window, or this process's own over it.
     fn window(&self) -> Option<HWND> {
-        if !self.over {
-            return Some(self.game);
-        }
-        let mut last = None;
-        loop {
-            // SAFETY: plain queries.
-            unsafe {
-                let window = FindWindowExW(None, last, w!("overlay-window"), None).ok()?;
-                let mut owner = 0;
-                GetWindowThreadProcessId(window, Some(&mut owner));
-                if owner == process::id() {
-                    return Some(window);
-                }
-                last = Some(window);
-            }
-        }
+        if self.over { own_window() } else { Some(self.game) }
     }
 
     fn sees(&self, what: &str, points: Points) -> Result<()> {

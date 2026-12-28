@@ -13,9 +13,9 @@ use windows::Win32::{
         WindowsAndMessaging::{
             GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
             HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SW_RESTORE,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow,
-            SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindowAsync, WDA_EXCLUDEFROMCAPTURE,
-            WDA_NONE, WINDOW_EX_STYLE, WM_NULL, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
+            SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindowAsync,
+            WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_NULL, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
         },
     },
 };
@@ -92,12 +92,30 @@ pub fn at(window: HWND, area: Area) -> bool {
 /// Shows `window` at `area` without the focus: above all while the game or `window` is in front, else right above the game and
 /// under what covers it. `false`: Windows refused, as when a window went meanwhile.
 pub fn over(window: HWND, game: HWND, area: Area) -> bool {
-    let set = |after, flags| set(window, Some(after), area, flags);
     // SAFETY: no arguments.
     let front = unsafe { GetForegroundWindow() };
-    if [window, game].contains(&front) {
-        return set(HWND_TOPMOST, SWP_SHOWWINDOW);
-    }
+    if [window, game].contains(&front) { raise(window, area) } else { next_above(window, game, area) }
+}
+
+/// Shows `window` at `area` without the focus, right above the game and under what covers it. `false`: Windows refused.
+pub fn upon(window: HWND, game: HWND, area: Area) -> bool {
+    // SAFETY: no arguments.
+    if unsafe { GetForegroundWindow() } == game { last_on_top(window, game, area) } else { next_above(window, game, area) }
+}
+
+/// Only a topmost window of another app may lie above the one in front: ours is the last of them.
+pub(crate) fn last_on_top(window: HWND, game: HWND, area: Area) -> bool {
+    // SAFETY: a plain query.
+    let others = |&other: &HWND| other != window && style(other).contains(WS_EX_TOPMOST) && unsafe { IsWindowVisible(other) }.as_bool();
+    raise(window, area) && all_above(game).find(others).is_none_or(|other| set(window, Some(other), area, SWP_SHOWWINDOW))
+}
+
+pub(crate) fn raise(window: HWND, area: Area) -> bool {
+    set(window, Some(HWND_TOPMOST), area, SWP_SHOWWINDOW)
+}
+
+fn next_above(window: HWND, game: HWND, area: Area) -> bool {
+    let set = |after, flags| set(window, Some(after), area, flags);
     // Windows does not make one topmost by its place alone.
     let topmost = style(game).contains(WS_EX_TOPMOST);
     let first = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
@@ -141,8 +159,10 @@ pub fn monitor(window: HWND) -> Option<Monitor> {
 
 fn set(window: HWND, after: Option<HWND>, Area { left, top, width, height }: Area, flags: SET_WINDOW_POS_FLAGS) -> bool {
     let _aware = Aware::new();
+    // Without the second flag Windows may leave a background app's window under the game and still answer that all went well.
+    let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | flags;
     // SAFETY: a window of ours; one of others gone meanwhile fails the call.
-    unsafe { SetWindowPos(window, after, left, top, width as i32, height as i32, SWP_NOACTIVATE | flags) }.is_ok()
+    unsafe { SetWindowPos(window, after, left, top, width as i32, height as i32, flags) }.is_ok()
 }
 
 /// The next window that shows. Between lie hidden ones of Windows, and behind one of them ours would leave the topmost.

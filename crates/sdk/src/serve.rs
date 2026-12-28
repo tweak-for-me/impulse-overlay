@@ -47,6 +47,7 @@ pub trait Way {
     fn has_input(&self) -> bool;
     fn cursor(&self, shape: PCWSTR) -> Result<()>;
     fn input(&self) -> Option<InputEvent>;
+    fn hide_from_capture(&self, _on: bool) {}
     /// Less than `limit` on input or by the waker.
     fn wait(&mut self, limit: Duration);
 }
@@ -57,7 +58,7 @@ pub fn serve<W: Way>(mut way: W, desk: &Desk, alive: impl Fn() -> Result<bool>, 
     let (mut order, mut sheets, mut route) = (Order::default(), Sheets::default(), Route::default());
     let (mut frame, mut hurried, mut cursor) = (None, None, None);
     let (mut owed, mut failures, mut retry) = (false, 0, RETRY);
-    let (mut asked, mut held) = (None, false);
+    let (mut asked, mut held, mut hidden) = (None, false, false);
     while alive()? {
         loop {
             // First the event, then whose it is: it came once the input was ours.
@@ -81,6 +82,10 @@ pub fn serve<W: Way>(mut way: W, desk: &Desk, alive: impl Fn() -> Result<bool>, 
             order = desk.order();
             owed |= order.fresh;
             order.told.drain(..).for_each(&mut tell);
+            if order.hidden != hidden {
+                hidden = order.hidden;
+                way.hide_from_capture(hidden);
+            }
         }
         // Beside a busy game the panes it is played under wait for their turn, a user who works in one does not.
         if order.ask.is_some() != hurried.is_some() {

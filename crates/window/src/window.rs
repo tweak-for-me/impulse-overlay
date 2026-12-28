@@ -25,17 +25,19 @@ use crate::{
     Area, Game, Result,
     canvas::Canvas,
     game::{Aware, area},
+    marks::{Atlas, Place},
     place,
 };
 
 /// Lives on the thread that made it and calls `wait_for_input`: there it follows the game and gets its messages.
 pub struct Window {
     canvas: Option<Canvas>,
-    showing: bool,
+    /// Layers, marks.
+    showing: [bool; 2],
     /// Has the focus on the app's word.
     held: bool,
-    /// The game's window, its area and the front window, as ours was placed by them. `None`: ours is hidden.
-    placed: Option<(HWND, Area, HWND)>,
+    /// The game's window, its area, the front window and whether ours has marks alone, as it was placed by them. `None`: it is hidden.
+    placed: Option<(HWND, Area, HWND, bool)>,
     game: Game,
     adapter: u64,
     /// The app's. `None`: the window makes its own.
@@ -96,7 +98,7 @@ impl Window {
             window
         };
         place::passive(window, true);
-        let mut over = Self { canvas: None, showing: false, held: false, placed: None, game, adapter, device, window, inbox };
+        let mut over = Self { canvas: None, showing: [false; 2], held: false, placed: None, game, adapter, device, window, inbox };
         over.canvas()?;
         Ok(over)
     }
@@ -144,9 +146,20 @@ impl Window {
         if !layers.is_empty() || self.canvas.is_some() {
             self.canvas()?.show(layers, fresh)?;
         }
-        self.showing = !layers.is_empty();
+        self.showing[0] = !layers.is_empty();
         self.settle();
         Ok(())
+    }
+
+    /// Parts of an atlas under the layers, back to front, instead of those before: they move without a repaint. `None` hides them.
+    /// `false`: nothing has changed. Marks alone lie right above the game, as a part of its picture. After an error the last ones
+    /// stay: ask again, a picture lost with the GPU comes back.
+    pub fn show_marks(&mut self, marks: Option<(Atlas, &[Place])>) -> Result<bool> {
+        let showing = marks.is_some();
+        let changed = (showing || self.showing[1]) && self.canvas()?.show_marks(marks)?;
+        self.showing[1] = showing;
+        self.settle();
+        Ok(changed)
     }
 
     /// Waits until Windows took the last picture, whole. What is painted before that is never seen: paint the next one after it.
@@ -231,7 +244,7 @@ impl Window {
     }
 
     fn beat(&self) -> Option<Duration> {
-        self.showing.then(|| self.game.beat())
+        self.showing.contains(&true).then(|| self.game.beat())
     }
 
     pub fn input(&self) -> Option<InputEvent> {
@@ -246,9 +259,9 @@ impl Window {
             self.let_go();
         }
         // Some games minimize themselves without the focus, and the user works in ours.
-        let last = self.placed.filter(|_| self.held).map(|(_, area, _)| area);
-        let game = self.game.window().filter(|_| self.showing);
-        let place = game.and_then(|game| Some((game, area(game).or(last)?, front)));
+        let last = self.placed.filter(|_| self.held).map(|(_, area, ..)| area);
+        let game = self.game.window().filter(|_| self.showing.contains(&true));
+        let place = game.and_then(|game| Some((game, area(game).or(last)?, front, self.showing == [false, true])));
         // A game may put itself above ours, as one that makes itself topmost once it is in front.
         let above = |game| place::all_above(game).any(|window| window == self.window);
         let ordered = place.is_none_or(|(game, ..)| self.placed.is_some() && above(game));
@@ -257,10 +270,11 @@ impl Window {
         }
         let shown = match (place, self.placed) {
             // While the same window is in front the order is not ours to change.
-            (Some((game, area, _)), Some((known, _, before))) if ordered && (game, front) == (known, before) => {
+            (Some((game, area, _, alone)), Some((known, _, before, was))) if ordered && (game, front, alone) == (known, before, was) => {
                 place::at(self.window, area)
             }
-            (Some((game, area, _)), _) => place::over(self.window, game, area),
+            (Some((game, area, _, true)), _) => place::upon(self.window, game, area),
+            (Some((game, area, ..)), _) => place::over(self.window, game, area),
             // SAFETY: our own window.
             (None, _) => unsafe { ShowWindow(self.window, SW_HIDE) }.as_bool(),
         };

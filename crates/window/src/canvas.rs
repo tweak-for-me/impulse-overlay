@@ -1,4 +1,5 @@
-//! The layers of one window. Each has a composition surface of its own: new pixels and every place go out in one commit.
+//! The layers of one window, over its marks. Each layer has a composition surface of its own: new pixels and every place go out in
+//! one commit.
 
 use gpu::Source;
 use types::{Error, Layer};
@@ -14,7 +15,10 @@ use windows::Win32::{
     },
 };
 
-use crate::Result;
+use crate::{
+    Result,
+    marks::{Atlas, Marks, Place},
+};
 
 /// From this side on a surface has a texture of its own, smaller ones share theirs.
 const LARGE: u32 = 512;
@@ -22,7 +26,9 @@ const LARGE: u32 = 512;
 pub struct Canvas {
     /// Back to front.
     shown: Vec<Piece>,
-    root: IDCompositionVisual2,
+    layers: IDCompositionVisual2,
+    marks: Marks,
+    _root: IDCompositionVisual2,
     _target: IDCompositionTarget,
     /// Of the small surfaces.
     shared: IDCompositionSurfaceFactory,
@@ -47,11 +53,13 @@ impl Canvas {
             let composition: IDCompositionDesktopDevice =
                 DCompositionCreateDevice2(None).map_err(|error| Error::Unsupported(format!("no DirectComposition: {error}")))?;
             let target = composition.CreateTargetForHwnd(window, true)?;
-            let root = composition.CreateVisual()?;
+            let (root, layers, marks) = (composition.CreateVisual()?, composition.CreateVisual()?, Marks::new(&composition)?);
+            root.AddVisual(&marks.group, true, None)?;
+            root.AddVisual(&layers, true, &marks.group)?;
             target.SetRoot(&root)?;
             let shared = composition.CreateSurfaceFactory(&device)?;
             let context = device.GetImmediateContext()?;
-            Ok(Self { shown: Vec::new(), root, _target: target, shared, composition, context, device })
+            Ok(Self { shown: Vec::new(), layers, marks, _root: root, _target: target, shared, composition, context, device })
         }
     }
 
@@ -109,6 +117,16 @@ impl Canvas {
         self.arrange(next, free.contains(&true))
     }
 
+    /// `false`: they lie where they were.
+    pub fn show_marks(&mut self, marks: Option<(Atlas, &[Place])>) -> Result<bool> {
+        let changed = self.marks.show(&self.composition, (&self.device, &self.context), marks)?;
+        if changed {
+            // SAFETY: a plain call on this thread's device.
+            unsafe { self.composition.Commit()? };
+        }
+        Ok(changed)
+    }
+
     fn piece(&self, layer: &Layer) -> Result<Piece> {
         let source = Source::open(&self.device, layer)?;
         let (width, height) = (layer.texture.width, layer.texture.height);
@@ -137,10 +155,10 @@ impl Canvas {
                 visual.SetOffsetY2(layer.at[1] as f32)?;
             }
             if reordered {
-                self.root.RemoveAllVisuals()?;
+                self.layers.RemoveAllVisuals()?;
                 let mut below = None;
                 for Piece { visual, .. } in &next {
-                    self.root.AddVisual(visual, true, below)?;
+                    self.layers.AddVisual(visual, true, below)?;
                     below = Some(visual);
                 }
             }

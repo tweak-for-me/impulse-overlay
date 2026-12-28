@@ -82,6 +82,12 @@ pub struct View {
 }
 
 impl View {
+    pub(crate) fn by(memory: &Memory, Lens { matrix, flip, up }: Lens, size: (u32, u32)) -> Option<Self> {
+        let camera = memory.camera(matrix, shape(size))?;
+        let (at, near) = (camera.at?, camera.near()?);
+        Some(Self { at, forward: camera.forward, right: camera.right(), near, up, clip: camera.clip, flip, size })
+    }
+
     /// Of the game's frame, in its pixels, outside of it too. `None`: behind the camera.
     pub fn pixel(&self, point: [f32; 3]) -> Option<[f32; 2]> {
         let [x, y] = self.clip.screen(point, self.flip)?;
@@ -98,7 +104,7 @@ struct Eye {
     pid: u32,
     start: Start,
     desk: Arc<Desk>,
-    memory: Memory,
+    memory: Arc<Memory>,
     id: u32,
 }
 
@@ -113,8 +119,9 @@ pub struct Lens {
 
 impl World {
     pub(crate) fn open(pid: u32, desk: Arc<Desk>, known: Vec<Path>, start: Start) -> io::Result<Self> {
-        let memory = Memory::of(pid).map_err(|error| io::Error::other(error.to_string()))?;
+        let memory = Arc::new(Memory::of(pid).map_err(|error| io::Error::other(error.to_string()))?);
         let eye = Arc::new(Eye { pid, start, id: desk.enter(), desk, memory });
+        eye.desk.scene(eye.id, |scene| scene.memory = Some(eye.memory.clone()));
         let world = Self(eye.clone());
         thread::Builder::new().name("overlay-world".into()).spawn(move || eye.follow(known))?;
         Ok(world)
@@ -142,10 +149,13 @@ impl World {
 
     /// Read on this thread, in about a microsecond. `None` while the camera is looked for.
     pub fn view(&self) -> Option<View> {
-        let (Lens { matrix, flip, up }, size) = self.0.desk.lens(self.0.id)?;
-        let camera = self.0.memory.camera(matrix, shape(size))?;
-        let (at, near) = (camera.at?, camera.near()?);
-        Some(View { at, forward: camera.forward, right: camera.right(), near, up, clip: camera.clip, flip, size })
+        let (lens, size) = self.0.desk.lens(self.0.id)?;
+        View::by(&self.0.memory, lens, size)
+    }
+
+    /// The size of the game's frame, once there is one.
+    pub fn frame(&self) -> Option<(u32, u32)> {
+        self.0.desk.frame(self.0.id).flatten()
     }
 }
 

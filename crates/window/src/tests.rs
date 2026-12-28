@@ -112,9 +112,7 @@ fn a_window_lies_right_above_a_game_that_is_not_in_front() -> Result<()> {
     assert!(place::at(ours, area));
     assert_eq!(above(cover.window), Some(ours));
     // As it was with the game in front.
-    // SAFETY: our own window.
-    unsafe { SetWindowPos(ours, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)? };
-    assert!(on_top(ours));
+    assert!(place::raise(ours, area) && on_top(ours));
     settle();
     assert_eq!((above(stand.window), on_top(ours)), (Some(ours), false));
 
@@ -125,6 +123,35 @@ fn a_window_lies_right_above_a_game_that_is_not_in_front() -> Result<()> {
     stand.set(Some(HWND_NOTOPMOST), SWP_NOMOVE | SWP_NOSIZE);
     settle();
     assert_eq!((above(stand.window), on_top(ours)), (Some(ours), false));
+    Ok(())
+}
+
+#[test]
+fn marks_alone_lie_right_above_the_game() -> Result<()> {
+    let _alone = alone();
+    let (stand, cover) = (Stand::new((300, 200)), Stand::new((300, 200)));
+    let mut window = Window::over(Game::at(stand.window)?, None)?;
+    // SAFETY: the device is this thread's.
+    let sheet = unsafe { gpu::Sheet::new(window.device()?, (8, 8))? };
+    let atlas = Atlas { size: (8, 8), bgra: &[255; 256], damage: None };
+    let place = |x| ([x, 5.], Sprite { corner: [0; 2], size: [8; 2], anchor: [4; 2] });
+    assert!(window.show_marks(Some((atlas, &[place(5.), place(20.)])))?);
+    assert!(!window.show_marks(Some((atlas, &[place(5.), place(20.)])))? && window.show_marks(Some((atlas, &[place(5.5)])))?);
+    window.show_layers(&[sheet.layer([0, 0])], true)?;
+    // As with the game in front: over all its windows.
+    cover.set(Some(HWND_TOPMOST), SWP_NOMOVE | SWP_NOSIZE);
+    let area = window.game().area().ok_or("no area")?;
+    assert!(place::last_on_top(window.handle(), stand.window, area));
+    window.show_layers(&[], false)?;
+    assert_eq!((above(stand.window), on_top(window.handle())), (Some(window.handle()), false));
+    // With the game in front only a topmost one is seen, and the app's panels still cover it.
+    for _ in 0..2 {
+        assert!(place::last_on_top(window.handle(), stand.window, area) && on_top(window.handle()));
+        let above_ours: Vec<_> = place::all_above(window.handle()).collect();
+        assert!(above_ours.contains(&cover.window) && !above_ours.contains(&stand.window));
+    }
+    window.show_marks(None)?;
+    assert!(window.follow().is_none(), "nothing shows");
     Ok(())
 }
 

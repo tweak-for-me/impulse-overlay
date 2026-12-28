@@ -3,7 +3,7 @@
 use std::{mem, sync::Arc};
 
 use overlay_host::{Host, WorldCopy};
-use types::{Error, Rect};
+use types::Error;
 
 use crate::{Event, Mark, Pick, Pixels, Result, Sight, desk::Scene, world::Lens};
 
@@ -22,8 +22,7 @@ pub struct Stage {
 impl Stage {
     pub fn show(&mut self, host: &mut Host, scene: &Scene, tell: &mut dyn FnMut(Event)) -> Result<bool> {
         if let Some(atlas) = &scene.atlas {
-            let known = self.atlas.as_ref().is_some_and(|known| Arc::ptr_eq(known, atlas));
-            let damage = if known { None } else { damage(self.atlas.as_deref(), atlas) };
+            let damage = atlas.differs(self.atlas.as_deref());
             // Asked anew each time: another renderer needs it again.
             if !host.update_atlas(atlas.size, damage, &atlas.bgra)? && damage.is_some() {
                 return Ok(false);
@@ -67,16 +66,6 @@ impl Stage {
     }
 }
 
-/// The rows that differ: an atlas grows by a sprite at a time, and the game's thread copies what is new.
-fn damage(old: Option<&Pixels>, new: &Pixels) -> Option<Rect> {
-    let Some(old) = old.filter(|old| old.size == new.size) else { return Some(Rect::full(new.size)) };
-    let row = new.size.0 as usize * 4;
-    let differs = |row: &(usize, (&[u8], &[u8]))| row.1.0 != row.1.1;
-    let mut rows = old.bgra.chunks(row).zip(new.bgra.chunks(row)).enumerate().filter(differs).map(|(at, _)| at as u32);
-    let first = rows.next()?;
-    Some(Rect(0, first, new.size.0, rows.next_back().unwrap_or(first) + 1))
-}
-
 fn copy(lens: Option<Lens>, marks: &[Mark]) -> WorldCopy {
     let (matrix, flip) = lens.map_or((0, false), |lens| (lens.matrix as u64, lens.flip));
     let marks = marks.iter().map(|&Mark { at, sprite }| overlay_host::Mark { at, from: 0, sprite }).collect();
@@ -93,19 +82,4 @@ fn answer(pick: overlay_host::Pick) -> Pick {
         Answer::Changed => Pick::Missed("the camera changed meanwhile".into()),
         Answer::Failed => Pick::Missed("the DLL could not read it".into()),
     }
-}
-
-#[cfg(test)]
-#[test]
-fn only_the_rows_that_differ_go_to_the_game() {
-    let pixels = |lit: &[usize]| {
-        let mut bgra = vec![0; 4 * 4 * 8];
-        lit.iter().for_each(|&at| bgra[at] = 1);
-        Pixels { size: (4, 8), bgra, damage: None }
-    };
-    let old = pixels(&[0]);
-    assert_eq!(damage(None, &old), Some(Rect::full((4, 8))));
-    assert_eq!(damage(Some(&old), &pixels(&[0])), None);
-    assert_eq!(damage(Some(&old), &pixels(&[0, 16 * 3 + 5])), Some(Rect(0, 3, 4, 4)));
-    assert_eq!(damage(Some(&old), &pixels(&[0, 16 * 2, 16 * 5 + 15])), Some(Rect(0, 2, 4, 6)));
 }

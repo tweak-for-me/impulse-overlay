@@ -74,6 +74,7 @@ fn an_app_of_the_sdk_marks_the_world_of_every_game() {
         for scene in ["d3d11", "d3d12", "vulkan"] {
             scope.spawn(move || demo(&["check", "world", "pick", scene]));
         }
+        scope.spawn(|| demo(&["check", "world", "over"]));
     });
 }
 

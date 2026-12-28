@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use overlay_scan::Memory;
 use types::Rect;
 
 use crate::{Cursor, Event, Mark, Picture, Pixels, world::Lens};
@@ -23,6 +24,7 @@ struct State {
     /// Counts the calls that ask for the input: each one asks anew.
     asked: u32,
     interactive: bool,
+    hidden: bool,
     changed: bool,
     fresh: bool,
     closed: bool,
@@ -39,6 +41,8 @@ struct State {
 /// What a world wants shown.
 #[derive(Clone, Default)]
 pub struct Scene {
+    /// Of the game.
+    pub memory: Option<Arc<Memory>>,
     pub lens: Option<Lens>,
     pub atlas: Option<Arc<Pixels>>,
     pub marks: Arc<[Mark]>,
@@ -73,6 +77,8 @@ pub struct Order {
     pub fresh: bool,
     /// The call that asks for the input. `None`: the game keeps it, never lost to nothing shown.
     pub ask: Option<u32>,
+    /// From captures of the screen.
+    pub hidden: bool,
     pub scene: Scene,
     /// By others than the overlay's thread, for the app.
     pub told: Vec<Event>,
@@ -142,6 +148,10 @@ impl Desk {
             state.interactive = on;
             state.asked += u32::from(on);
         });
+    }
+
+    pub fn hide_from_capture(&self, on: bool) {
+        self.change(|state| state.hidden = on);
     }
 
     pub fn close(&self) {
@@ -222,7 +232,7 @@ impl Desk {
         };
         let layers: Vec<_> = state.wishes.iter_mut().filter_map(layer).collect();
         let ask = (interactive && layers.iter().any(|layer| layer.input)).then_some(asked);
-        Order { layers, fresh, ask, scene: state.scene.clone(), told: mem::take(&mut state.told) }
+        Order { layers, fresh, ask, hidden: state.hidden, scene: state.scene.clone(), told: mem::take(&mut state.told) }
     }
 }
 
