@@ -4,7 +4,7 @@
 //!  F8 adjust the camera lag.
 //! `demo input <exe|pid> [seconds]` - a card to drag with the game's mouse. F9 takes the input and gives it back.
 //! `demo over <exe|pid> [seconds]` - the same card in a window of ours over the game, nothing in it.
-//! `demo check <api|input|over|sdk api|sdk over|depth api|pick <scene>>` - the overlay against a window of ours, pixels included.
+//! `demo check <api|input|over|sdk api|sdk over|world api|depth api|pick <scene>>` - the overlay against a window of ours, pixels included.
 //! `demo bench <api> [seconds]` - CPU time per attempt in a fixed window, seconds per workload.
 //! `demo load <d3d12|d3d11|vulkan> [seconds] [passes] [card|1080p|1440p|2160p]` - frame time and GPU backlog under sustained shader load.
 //! `demo load over [seconds] [passes] [size]` - the price of a window over a game in front, on the whole screen.
@@ -46,6 +46,8 @@ pub fn run() -> Result<()> {
         ["check", "input"] => check::input::run(),
         ["check", "over"] => check::over::run(),
         ["check", "sdk", way] => check::sdk::run(way),
+        ["check", "world", kind] => check::world::run(Kind::parse(kind)?),
+        ["check", "world", "pick", how] => check::world::pick(game::pick::Mode::parse(how)?),
         ["check", "depth", kind] => check::marks::depth(Kind::parse(kind)?),
         ["check", "pick"] => game::pick::MODES.iter().try_for_each(check::marks::pick),
         ["check", "pick", how] => check::marks::pick(game::pick::Mode::parse(how)?),
@@ -81,7 +83,7 @@ pub fn run() -> Result<()> {
         ["game", kind, ..] => game::run(Kind::parse(kind)?, seconds(2, Duration::from_secs(3600))?, game::Mode::Normal),
         _ => {
             let (names, scenes) = (Kind::names(), game::pick::Mode::names());
-            Err(format!("demo attach|mark|input|input-pad|over <exe|pid> [seconds] | check <{names}|input|over|sdk <{names}|over>|depth <{names}>|pick <{scenes}>> | game|bench <{names}> [seconds] | regions <api> [check|seconds] | marks <d3d11|d3d12|vulkan> | gpu <d3d11|d3d12|vulkan> <bare|direct|sync|dcomp|hybrid> [seconds] | upload <sync|async> <sparse|full> [seconds] [passes] [size] | load <d3d12|d3d11|vulkan|over> [seconds] [passes] [card|1080p|1440p|2160p]")
+            Err(format!("demo attach|mark|input|input-pad|over <exe|pid> [seconds] | check <{names}|input|over|sdk <{names}|over>|world <{names}>|world pick <{scenes}>|depth <{names}>|pick <{scenes}>> | game|bench <{names}> [seconds] | regions <api> [check|seconds] | marks <d3d11|d3d12|vulkan> | gpu <d3d11|d3d12|vulkan> <bare|direct|sync|dcomp|hybrid> [seconds] | upload <sync|async> <sparse|full> [seconds] [passes] [size] | load <d3d12|d3d11|vulkan|over> [seconds] [passes] [card|1080p|1440p|2160p]")
                 .into())
         }
     }

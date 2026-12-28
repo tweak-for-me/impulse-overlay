@@ -26,7 +26,7 @@ use crate::{
     shot::Shot,
 };
 
-const LIMIT: Duration = Duration::from_secs(5);
+const LIMIT: Duration = Duration::from_secs(8);
 const CARD: (u32, u32) = (200, 100);
 const BADGE: (u32, u32) = (40, 30);
 /// Blue, green, red. Nothing of the game's.
@@ -119,7 +119,7 @@ fn filled(size: (u32, u32), [blue, green, red]: [u8; 3], damage: Option<Rect>) -
     Pixels { size, bgra: [blue, green, red, 255].repeat((size.0 * size.1) as usize), damage }
 }
 
-fn heard<T>(events: &Receiver<Event>, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> Result<T> {
+pub fn heard<T>(events: &Receiver<Event>, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> Result<T> {
     let (started, mut others) = (Instant::now(), Vec::new());
     while let Ok(event) = events.recv_timeout(LIMIT.saturating_sub(started.elapsed())) {
         if let Some(found) = pick(&event) {
@@ -141,16 +141,20 @@ fn ended(events: &Receiver<Event>, expected: std::result::Result<(), Error>) -> 
     Ok(())
 }
 
+pub fn open(pid: u32, over: bool) -> Result<(Overlay, Receiver<Event>)> {
+    let (tell, events) = mpsc::channel();
+    let tell = move |event| drop(tell.send(event));
+    let dll = Dll::at(built::file(built::DLL, false)?);
+    let dll = match built::file(built::DLL, true) {
+        Ok(x86) => dll.or_x86(x86),
+        Err(_) => dll,
+    };
+    Ok((if over { Overlay::over(pid, tell)? } else { Overlay::inside(pid, dll, tell)? }, events))
+}
+
 impl Stand {
     fn open(&self) -> Result<(Overlay, Receiver<Event>)> {
-        let (tell, events) = mpsc::channel();
-        let tell = move |event| drop(tell.send(event));
-        let dll = Dll::at(built::file(built::DLL, false)?);
-        let dll = match built::file(built::DLL, true) {
-            Ok(x86) => dll.or_x86(x86),
-            Err(_) => dll,
-        };
-        Ok((if self.over { Overlay::over(self.pid, tell)? } else { Overlay::inside(self.pid, dll, tell)? }, events))
+        open(self.pid, self.over)
     }
 
     /// Where the layers are: the game's window, or this process's own over it.

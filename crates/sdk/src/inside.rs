@@ -1,5 +1,7 @@
 //! In the game's frames, through the DLL.
 
+mod stage;
+
 #[cfg(feature = "inject")]
 use std::path::PathBuf;
 use std::{
@@ -12,9 +14,11 @@ use types::{Error, InputEvent, Layer};
 use windows::{Win32::Graphics::Direct3D11::ID3D11Device, core::PCWSTR};
 
 use crate::{
-    Result,
+    Event, Result,
+    desk::Scene,
     serve::{Frame, Way},
 };
+use stage::Stage;
 
 /// The game lets go of the overlay before in less.
 const LINK_WITHIN: Duration = Duration::from_secs(2);
@@ -76,6 +80,7 @@ fn file(pid: u32, path: PathBuf) -> Result<Ready> {
 
 pub struct Inside {
     host: Host,
+    stage: Stage,
     taking: bool,
     /// The first GPU, for a game that does not say which one it is on.
     first: u64,
@@ -91,7 +96,7 @@ impl Inside {
                 Ok(host) => {
                     // Only now: a game another host draws in gets no DLL.
                     load()?;
-                    return Ok(Some(Self { host, taking: false, first }));
+                    return Ok(Some(Self { host, stage: Stage::default(), taking: false, first }));
                 }
                 Err(error) if error.downcast_ref() != Some(&Error::Busy) || started.elapsed() > LINK_WITHIN => return Err(error),
                 Err(_) => sleep(LINK_EVERY),
@@ -131,6 +136,10 @@ impl Way for Inside {
     fn show(&mut self, layers: &[Layer], fresh: bool) -> Result<bool> {
         self.beat();
         self.host.show_layers(layers, fresh)
+    }
+
+    fn show_world(&mut self, scene: &Scene, tell: &mut dyn FnMut(Event)) -> Result<bool> {
+        self.stage.show(&mut self.host, scene, tell)
     }
 
     fn take_input(&mut self, take: bool) -> Result<()> {

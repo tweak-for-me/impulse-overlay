@@ -19,6 +19,8 @@
 //! `Overlay::over(pid, on_event)` shows the same in a window over the game, with nothing in it. Neither way ever turns into the
 //! other: `Event::Closed` says why one ended, and the app opens the other with the same code.
 //!
+//! `Overlay::world` finds the game's camera and marks points of its world.
+//!
 //! Offline games without an anti-cheat only.
 
 mod desk;
@@ -32,13 +34,16 @@ mod picture;
 mod route;
 mod serve;
 mod sheets;
+mod world;
 
 pub use event::{Cursor, Event};
 #[cfg(feature = "inside")]
 pub use inside::Dll;
 pub use overlay::{Layer, Overlay};
+pub use overlay_scan::Path;
 pub use picture::{Picture, Pixels, Texture};
-pub use types::{Error, Fence, InputEvent, Rect, Shared};
+pub use types::{Error, Fence, InputEvent, Rect, Shared, Sprite};
+pub use world::{Mark, Pick, Sight, Start, View, World};
 
 #[cfg(not(any(feature = "inside", feature = "over")))]
 compile_error!("overlay-sdk needs one of its features `inside` and `over` to show anything");

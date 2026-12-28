@@ -256,7 +256,7 @@ impl Host {
         self.session.target()?;
         let block = self.session.block();
         if block.features.load(Relaxed) & Block::WORLD == 0 {
-            return Err("the renderer draws no marks: build overlay-dll with the feature world".into());
+            return Err(Error::Unsupported("the renderer draws no marks: build overlay-dll with the feature world".into()).into());
         }
         block.world.write(world);
         Ok(())
@@ -267,7 +267,7 @@ impl Host {
     pub fn pick(&self, [x, y]: [u32; 2]) -> Result<()> {
         let frame = self.game()?.ok_or("no frame")?;
         if !matches!(frame.api, Api::D3D11 | Api::D3D12 | Api::Vulkan) || self.session.block().features.load(Relaxed) & Block::DEPTH == 0 {
-            return Err("picking needs D3D11, D3D12 or Vulkan and overlay-dll built with depth".into());
+            return Err(Error::Unsupported("picking needs D3D11, D3D12 or Vulkan and overlay-dll built with depth".into()).into());
         }
         if x >= frame.width || y >= frame.height {
             return Err("pixel outside the frame".into());

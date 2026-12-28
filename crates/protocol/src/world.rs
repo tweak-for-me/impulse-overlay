@@ -6,6 +6,8 @@ use std::sync::atomic::{
     fence,
 };
 
+use types::Sprite;
+
 pub const MAX_MARKS: usize = 1024;
 /// Frames of the past a renderer keeps.
 pub const MAX_LAG: u32 = 8;
@@ -46,14 +48,6 @@ pub struct Mark {
     /// What cannot be read is not shown. When the game lets go of the thing, the host must too: other numbers may come there.
     pub from: u64,
     pub sprite: Sprite,
-}
-
-/// A part of the atlas, in pixels. `anchor` is the pixel of it that lies on the point.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Sprite {
-    pub corner: [u16; 2],
-    pub size: [u16; 2],
-    pub anchor: [u16; 2],
 }
 
 impl World {
@@ -103,12 +97,12 @@ impl Mark {
         let pair = |[a, b]: [u16; 2]| u32::from(a) | u32::from(b) << 16;
         let [x, y, z] = self.at.map(f32::to_bits);
         let [low, high] = [self.from as u32, (self.from >> 32) as u32];
-        [x, y, z, low, high, pair(self.sprite.corner), pair(self.sprite.size), pair(self.sprite.anchor)]
+        [x, y, z, low, high, pair(self.sprite.corner), pair(self.sprite.size), pair(self.sprite.anchor.map(|at| at as u16))]
     }
 
     fn of([x, y, z, low, high, corner, size, anchor]: [u32; WORDS]) -> Self {
         let pair = |word: u32| [word as u16, (word >> 16) as u16];
-        let sprite = Sprite { corner: pair(corner), size: pair(size), anchor: pair(anchor) };
+        let sprite = Sprite { corner: pair(corner), size: pair(size), anchor: pair(anchor).map(|at| at as i16) };
         Self { at: [x, y, z].map(f32::from_bits), from: u64::from(low) | u64::from(high) << 32, sprite }
     }
 }
@@ -124,7 +118,7 @@ mod tests {
     }
 
     fn marks(count: u16) -> WorldCopy {
-        let sprite = |n| Sprite { corner: [n, 2], size: [3, 40000], anchor: [5, n] };
+        let sprite = |n| Sprite { corner: [n, 2], size: [3, 40000], anchor: [-5, n as i16] };
         let marks =
             (0..count).map(|n| Mark { at: [n as f32, -1.5, 1e6], from: 0x1234_5678_9abc + u64::from(n), sprite: sprite(n) }).collect();
         WorldCopy { matrix: 0x7ff6_1234_5678, flip: true, lag: 1, from_lag: 2, marks }

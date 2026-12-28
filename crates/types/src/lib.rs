@@ -67,6 +67,14 @@ impl Layer {
     }
 }
 
+/// A part of an atlas, in pixels. `anchor` is the pixel of it that lies on the point it marks, outside of it too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sprite {
+    pub corner: [u16; 2],
+    pub size: [u16; 2],
+    pub anchor: [i16; 2],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

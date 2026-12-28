@@ -11,7 +11,7 @@ use std::{
 type Rows = [(&'static str, &'static [&'static str])];
 
 const CRATES: &Rows = &[
-    ("sdk", &["gpu", "types", "host", "window", "inject"]),
+    ("sdk", &["camera", "gpu", "types", "host", "window", "inject", "scan"]),
     ("host", &["gpu", "protocol", "types"]),
     ("window", &["gpu", "types"]),
     ("gpu", &["types"]),

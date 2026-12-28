@@ -45,6 +45,13 @@ pub fn length(a: Vec3) -> f32 {
     dot(a, a).sqrt()
 }
 
+/// The world's upward axis, by the `Camera::up`s of many frames added up, and whether the screen shows it upside down. One frame
+/// looking down can mislead: over many the others cancel out.
+pub fn upward(ups: Vec3) -> (usize, bool) {
+    let axis = (0..3).max_by(|&a, &b| f32::total_cmp(&ups[a].abs(), &ups[b].abs())).unwrap_or(2);
+    (axis, ups[axis] < 0.)
+}
+
 /// Where a matrix has its facing, as rows and as columns, and how far from a unit its square may be.
 pub const FACINGS: [[usize; 3]; 2] = [[3, 7, 11], [12, 13, 14]];
 pub const UNIT: f32 = 2e-3;
@@ -147,6 +154,18 @@ impl Camera {
         let at = [0, 1, 2].map(|i| -(a * x[i] + b * y[i] + w[3] * forward[i]));
         Some(Self { clip, forward, at: (length(at) > 1e-2).then_some(at), up: axis(y) })
     }
+
+    /// The screen's right in the world, a unit long.
+    pub fn right(&self) -> Vec3 {
+        let x = axis(self.clip.part(0));
+        x.map(|part| part / length(x))
+    }
+
+    /// How far its near plane is. `None` in a matrix relative to the camera.
+    pub fn near(&self) -> Option<f32> {
+        let z = self.clip.part(2);
+        Some((dot(axis(z), self.at?) + z[3]).abs())
+    }
 }
 
 /// Unreal's camera: X forward, Y right, Z up, degrees.
@@ -225,6 +244,8 @@ mod tests {
             near(&found.clip.project(point).unwrap(), &want, 1e-5);
             near(&found.at.unwrap(), &POSE.at, 0.1);
             near(&found.forward, &forward, 1e-3);
+            near(&found.right(), &right, 1e-3);
+            near(&[found.near().unwrap()], &[10.], 1e-3);
         }
         assert!(Camera::of(&rows, 4. / 3.).is_none());
     }

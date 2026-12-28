@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
 use camera::{Pose, Vec3};
 use windows::Win32::Foundation::RECT;
 
@@ -27,6 +29,14 @@ fn screen(depth: f32, right: f32, up: f32, aspect: f32) -> [f32; 2] {
     [0.5 + right / span, 0.5 - up * aspect / span]
 }
 
+/// Where a module of the game knows its camera.
+static CAMERA: AtomicUsize = AtomicUsize::new(0);
+
+pub fn known(matrix: *const f32) {
+    CAMERA.store(matrix as usize, Relaxed);
+    std::hint::black_box(&CAMERA);
+}
+
 pub struct Scene {
     /// Where games keep it: on the heap, row by row.
     matrix: Box<[f32; 16]>,
@@ -35,7 +45,9 @@ pub struct Scene {
 
 impl Scene {
     pub fn new() -> Self {
-        Self { matrix: Box::new([0.; 16]), thing: Box::new(POINT) }
+        let scene = Self { matrix: Box::new([0.; 16]), thing: Box::new(POINT) };
+        known(scene.matrix.as_ptr());
+        scene
     }
 
     /// Of the camera's matrix and of the thing's place.

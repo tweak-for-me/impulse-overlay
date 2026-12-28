@@ -6,6 +6,9 @@ mod path;
 mod sieve;
 
 use std::{
+    collections::HashMap,
+    ptr,
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -16,7 +19,7 @@ use windows::{
         Foundation::HANDLE,
         System::{
             Diagnostics::Debug::ReadProcessMemory,
-            Memory::{MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQueryEx},
+            Memory::{MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_READWRITE, VirtualQueryEx},
             ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION},
             Threading::{
                 GetCurrentThread, IsWow64Process, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, SetThreadPriority,
@@ -28,6 +31,7 @@ use windows::{
 };
 
 use crate::follow::Follow;
+use crate::path::Module;
 pub use crate::path::Path;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -46,8 +50,9 @@ const HOLD: Duration = Duration::from_millis(300);
 /// come twice as rarely each time, up to `RARELY`.
 const RESCAN: Duration = Duration::from_secs(10);
 const RARELY: Duration = Duration::from_secs(60);
-/// After a scan that found nothing, as in a menu: the game needs the cores.
+/// After a scan that found nothing, as in a menu: the game needs the cores. Twice as long each time, up to `RESCAN`.
 const PAUSE: Duration = Duration::from_secs(1);
+const POLL: Duration = Duration::from_millis(100);
 /// A game may draw from the camera itself, or from the corner of the metre it is in, up to 1.73 away. The world has another origin.
 const NEAR: f32 = 1.75;
 
@@ -57,9 +62,13 @@ pub struct Memory {
     step: usize,
     /// Bytes in one of the game's.
     pointer: usize,
+    /// By handle: to ask for a name takes longer than all the rest of a look along the paths.
+    modules: Mutex<HashMap<usize, Module>>,
 }
 
 // SAFETY: a process handle serves any thread.
+unsafe impl Send for Memory {}
+// SAFETY: as above.
 unsafe impl Sync for Memory {}
 
 impl Memory {
@@ -72,7 +81,7 @@ impl Memory {
             process
         };
         let (step, pointer) = if x86.as_bool() { (4, 4) } else { (16, 8) };
-        Ok(Self { process, step, pointer })
+        Ok(Self { process, step, pointer, modules: Mutex::default() })
     }
 
     fn handle(&self) -> HANDLE {
@@ -96,13 +105,22 @@ impl Memory {
         Camera::of(&self.matrix(address)?, aspect)
     }
 
-    /// What the game writes: heaps and the modules' written globals, not files, code or the GPU's write-combined pages.
-    fn heaps(&self) -> Vec<(usize, usize)> {
-        let (mut address, mut found) = (0, Vec::new());
+    /// What the game writes: heaps and the modules' written globals, not files, code or the GPU's write-combined pages. Stacks may
+    /// have the freshest camera, and their pointers lead nowhere for long.
+    fn heaps(&self, stacks: bool) -> Vec<(usize, usize)> {
+        let (mut address, mut stack, mut found) = (0, ptr::null_mut(), Vec::new());
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: a plain query.
         while unsafe { VirtualQueryEx(self.handle(), Some(address as *const _), &mut region, size_of_val(&region)) } != 0 {
-            if region.State == MEM_COMMIT && (region.Type == MEM_PRIVATE || region.Type == MEM_IMAGE) && region.Protect == PAGE_READWRITE {
+            if region.Protect.contains(PAGE_GUARD) {
+                stack = region.AllocationBase;
+            }
+            let kept = stacks || region.AllocationBase != stack;
+            if kept
+                && region.State == MEM_COMMIT
+                && (region.Type == MEM_PRIVATE || region.Type == MEM_IMAGE)
+                && region.Protect == PAGE_READWRITE
+            {
                 found.push((region.BaseAddress as usize, region.RegionSize));
             }
             address = region.BaseAddress as usize + region.RegionSize;
@@ -136,12 +154,12 @@ impl Memory {
 
     /// Shows `see` all the game has in use, in blocks with so many bytes of the next. One thread that lets the game's go first: more of
     /// them read no faster than they slow it.
-    fn read<T: Send>(&self, beyond: usize, mut see: impl FnMut(usize, &[u8], &mut Vec<T>) + Send) -> Vec<T> {
+    fn read<T: Send>(&self, heaps: Vec<(usize, usize)>, beyond: usize, mut see: impl FnMut(usize, &[u8], &mut Vec<T>) + Send) -> Vec<T> {
         let quiet = move || {
             // SAFETY: the thread is our own.
             let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
             let (mut buffer, mut found) = (vec![0; BLOCK + beyond], Vec::new());
-            for (base, size) in self.in_use(self.heaps()) {
+            for (base, size) in self.in_use(heaps) {
                 for from in (0..size).step_by(BLOCK) {
                     let bytes = &mut buffer[..(size - from).min(BLOCK + beyond)];
                     if !self.fill(base + from, bytes) {
@@ -163,7 +181,7 @@ impl Memory {
 
     /// Every matrix of a camera in the world.
     fn scan(&self, aspect: f32) -> Vec<usize> {
-        self.read(DOUBLES, |base, bytes, found| {
+        self.read(self.heaps(true), DOUBLES, |base, bytes, found| {
             let places = (0..bytes.len().min(BLOCK)).step_by(sieve::PART).filter(|&part| self.may_hold(bytes, part));
             let places = places.flat_map(|part| (part..bytes.len().min(part + sieve::PART)).step_by(self.step));
             found.extend(places.flat_map(|at| cameras(&bytes[at..], base + at, aspect)));
@@ -181,45 +199,49 @@ impl Memory {
         })
     }
 
-    /// The camera the `known` paths lead to, at once. Else waits for someone to turn it, which can be asked for on `scanned`: so many
-    /// matrices may be it, found in so long. Then `paths_to` it are worth keeping.
-    /// `shape` is the width of the game's frame by its height now: a splash screen has another, and a resize brings a new one.
-    /// Nothing may copy the matrix meanwhile, a DLL of ours neither: the copy would look live too. `limit` may end one scan late.
-    pub fn find_camera(
-        &self,
-        known: &[Path],
-        shape: impl Fn() -> f32,
-        limit: Duration,
-        mut scanned: impl FnMut(usize, Duration),
-    ) -> Result<usize> {
-        let (started, mut pause, mut asked) = (Instant::now(), RESCAN, None::<Instant>);
+    /// The camera the `known` paths lead to, at once. Else waits for someone to turn it. Then `paths_to` it are worth keeping, and the
+    /// other places the game has it in come after it. `ready` is asked before each scan and until the camera turns, whether anyone may turn it
+    /// now: while not, only the paths are asked. `shape` is the width of the game's frame by its height now: a splash screen has another, and a resize brings a new one. `None`
+    /// ends the search, up to a scan late. Nothing may copy the matrix meanwhile, a DLL of ours neither: the copy would look live too.
+    pub fn find_camera(&self, known: &[Path], shape: impl Fn() -> Option<f32>, mut ready: impl FnMut() -> bool) -> Option<Vec<usize>> {
+        let (mut pause, mut idle, mut asked) = (RESCAN, PAUSE, None::<Instant>);
         // In a menu they may lead nowhere yet.
         let mut along = |aspect| {
             if asked.is_some_and(|at| at.elapsed() < PAUSE) {
                 return None;
             }
             asked = Some(Instant::now());
-            self.camera_along(known, aspect).filter(|&address| self.holds(address, aspect) && shape() == aspect)
+            self.camera_along(known, aspect).filter(|&address| self.holds(address, aspect) && shape() == Some(aspect))
         };
-        while started.elapsed() < limit {
-            let (begun, aspect) = (Instant::now(), shape());
+        loop {
+            let aspect = shape()?;
             if let Some(address) = along(aspect) {
-                return Ok(address);
+                return Some(vec![address]);
             }
-            let all = self.scan(aspect);
-            scanned(all.len(), begun.elapsed());
-            if all.is_empty() {
-                thread::sleep(PAUSE);
-                pause = RESCAN;
+            if !ready() {
+                thread::sleep(POLL);
                 continue;
             }
+            let all = self.scan(aspect);
+            if all.is_empty() {
+                let empty = Instant::now();
+                while empty.elapsed() < idle && shape() == Some(aspect) {
+                    if let Some(address) = along(aspect) {
+                        return Some(vec![address]);
+                    }
+                    thread::sleep(PAUSE);
+                }
+                (pause, idle) = (RESCAN, (idle * 2).min(RESCAN));
+                continue;
+            }
+            idle = PAUSE;
             let (mut followed, mut follow, mut narrowed) = (Instant::now(), Follow::new(all), false);
             while (followed.elapsed() < RESCAN || followed.elapsed() < pause && !follow.gone())
-                && started.elapsed() < limit
-                && shape() == aspect
+                && shape() == Some(aspect)
+                && (narrowed || ready())
             {
                 if let Some(address) = along(aspect) {
-                    return Ok(address);
+                    return Some(vec![address]);
                 }
                 follow.sample(self, aspect);
                 let changes = follow.steady();
@@ -227,10 +249,11 @@ impl Memory {
                 if !narrowed && changes >= 3 {
                     (follow, narrowed, followed, pause) = (follow.moving(), true, Instant::now(), RESCAN);
                 } else if changes >= TURNS {
-                    if let Some(address) = follow.live().into_iter().find(|&address| self.holds(address, aspect))
-                        && shape() == aspect
+                    let live = follow.live();
+                    if let Some(&(address, _)) = live.iter().find(|(address, _)| self.holds(*address, aspect))
+                        && shape() == Some(aspect)
                     {
-                        return Ok(address);
+                        return Some(follow.copies(&live, address));
                     }
                     break;
                 }
@@ -239,7 +262,6 @@ impl Memory {
             }
             pause = if followed.elapsed() < pause { RESCAN } else { (pause * 2).min(RARELY) };
         }
-        Err("no live camera".into())
     }
 
     fn holds(&self, address: usize, aspect: f32) -> bool {
@@ -304,13 +326,14 @@ mod tests {
                     thread::sleep(Duration::from_millis(5));
                 }
             });
-            let shape = || if asked.fetch_add(1, Relaxed) == 0 { 1.5 } else { SHAPE };
-            let found = memory.find_camera(&[], shape, Duration::from_secs(10), |_, _| {});
+            let begun = Instant::now();
+            let shape = || (begun.elapsed().as_secs() < 10).then(|| if asked.fetch_add(1, Relaxed) == 0 { 1.5 } else { SHAPE });
+            let found = memory.find_camera(&[], shape, || true);
             done.store(true, Relaxed);
             found
         });
         // It may be the copy on the stack of the thread above, gone by now.
-        found.map(drop)
+        found.map(drop).ok_or_else(|| "no live camera".into())
     }
 
     #[test]

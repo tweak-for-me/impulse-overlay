@@ -7,7 +7,8 @@ use types::{InputEvent, Layer};
 use windows::{Win32::Graphics::Direct3D11::ID3D11Device, core::PCWSTR};
 
 use crate::{
-    Result,
+    Event, Pick, Result, Sight,
+    desk::Scene,
     serve::{Frame, Way},
 };
 
@@ -18,6 +19,8 @@ pub struct Over {
     window: Window,
     /// Stays while the game is minimized: some do that to themselves without the focus, and the user works in ours.
     frame: Cell<Option<Frame>>,
+    told: bool,
+    picked: u32,
 }
 
 impl Over {
@@ -26,7 +29,7 @@ impl Over {
         while alive()? {
             // Its monitor tells the GPU.
             if game.window().is_some() {
-                return Ok(Some(Self { window: Window::over(game, None)?, frame: Cell::new(None) }));
+                return Ok(Some(Self { window: Window::over(game, None)?, frame: Cell::new(None), told: false, picked: 0 }));
             }
             sleep(LOOK_EVERY);
         }
@@ -60,6 +63,17 @@ impl Way for Over {
 
     fn show(&mut self, layers: &[Layer], fresh: bool) -> Result<bool> {
         self.window.show_layers(layers, fresh).map(|()| true)
+    }
+
+    fn show_world(&mut self, scene: &Scene, tell: &mut dyn FnMut(Event)) -> Result<bool> {
+        if !scene.marks.is_empty() && !std::mem::replace(&mut self.told, true) {
+            tell(Event::Sight(Sight::Markless));
+        }
+        if let Some((count, at)) = scene.pick.filter(|(count, _)| *count != self.picked) {
+            self.picked = count;
+            tell(Event::Picked { at, pick: Pick::Unsupported });
+        }
+        Ok(true)
     }
 
     fn take_input(&mut self, take: bool) -> Result<()> {

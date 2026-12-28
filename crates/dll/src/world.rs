@@ -38,7 +38,8 @@ impl World {
             let seen = world.marks.iter().enumerate().filter_map(|(index, mark)| {
                 let [x, y] = clip.screen(self.places.of(index, mark, world.from_lag)?, world.flip)?;
                 let sprite = &mark.sprite;
-                let [corner, extent, anchor] = [sprite.corner, sprite.size, sprite.anchor].map(|pair| pair.map(f32::from));
+                let ([corner, extent], anchor) =
+                    ([sprite.corner, sprite.size].map(|pair| pair.map(f32::from)), sprite.anchor.map(f32::from));
                 Quad::seen([x * size[0] - anchor[0], y * size[1] - anchor[1]], extent, size, corner, atlas)
             });
             shown = scene.push(ATLAS, picture, seen);

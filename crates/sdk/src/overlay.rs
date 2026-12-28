@@ -19,13 +19,16 @@ use crate::inside::{Dll, Inside};
 #[cfg(feature = "over")]
 use crate::over::Over;
 use crate::{
-    Cursor, Event, Picture, Result,
+    Cursor, Event, Path, Picture, Result, Start, World,
     desk::{Desk, Key},
     serve::{Way, serve},
 };
 
 /// Shows its layers until it is dropped, and gives everything back then. No call waits, and any thread may make it.
-pub struct Overlay(Arc<Desk>);
+pub struct Overlay {
+    desk: Arc<Desk>,
+    pid: u32,
+}
 
 /// One picture of an overlay, the latest wins. Dropped, it is gone.
 #[must_use = "a layer that is dropped is gone"]
@@ -54,42 +57,52 @@ impl Overlay {
         open: impl FnOnce(&dyn Fn() -> Result<bool>) -> Result<Option<W>> + Send + 'static,
     ) -> io::Result<Self> {
         let desk = Arc::new(Desk::default());
-        let ours = desk.clone();
-        let run = move |tell: &mut dyn FnMut(Event)| {
+        let run = move |desk: &Desk, tell: &mut dyn FnMut(Event)| {
             let game = process(pid)?;
             let alive = || {
                 // SAFETY: the handle is ours.
                 let ended = game.as_ref().is_some_and(|game| unsafe { WaitForSingleObject(**game, 0) } == WAIT_OBJECT_0);
-                if ended { Err(Error::Gone.into()) } else { Ok(!ours.closed()) }
+                if ended { Err(Error::Gone.into()) } else { Ok(!desk.closed()) }
             };
             match open(&alive)? {
-                Some(way) => serve(way, &ours, alive, tell),
+                Some(way) => serve(way, desk, alive, tell),
                 None => Ok(()),
             }
         };
+        let ours = desk.clone();
         thread::Builder::new().name("overlay".into()).spawn(move || {
             // Without an end the app would wait for good.
-            let ended = catch_unwind(AssertUnwindSafe(|| run(&mut on_event))).unwrap_or_else(|_| Err("a panic on its thread".into()));
+            let ended =
+                catch_unwind(AssertUnwindSafe(|| run(&ours, &mut on_event))).unwrap_or_else(|_| Err("a panic on its thread".into()));
+            // Ends its world.
+            ours.close();
             on_event(Event::Closed(ended.map_err(Error::from)));
         })?;
-        Ok(Self(desk))
+        Ok(Self { desk, pid })
     }
 
     /// A new layer over those of a lower and the same `order`, by which its input comes. It shows nothing yet.
     pub fn layer(&self, order: i32) -> Layer {
-        Layer { desk: self.0.clone(), key: self.0.add(order) }
+        Layer { desk: self.desk.clone(), key: self.desk.add(order) }
     }
 
     /// Asks for the mouse and the keyboard for its layers, inside for pads too, or gives them back: `Event::Interactive` answers.
     /// They stay the game's while no layer that wants input shows.
     pub fn interactive(&self, on: bool) {
-        self.0.interact(on);
+        self.desk.interact(on);
+    }
+
+    /// Looks for the game's camera, by the ways `known` from the time before: they ask little and go on in menus too. A search of the
+    /// game's memory begins on `start`. `Event::Sight` tells how it goes. Marks need a DLL
+    /// built with `world`, picks one with `depth`. A new one takes the place of the one before.
+    pub fn world(&self, known: Vec<Path>, start: Start) -> io::Result<World> {
+        World::open(self.pid, self.desk.clone(), known, start)
     }
 }
 
 impl Drop for Overlay {
     fn drop(&mut self) {
-        self.0.close();
+        self.desk.close();
     }
 }
 

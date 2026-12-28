@@ -109,6 +109,7 @@ impl Walk {
     fn new(time: Duration, upside_down: bool) -> Result<Self> {
         let mut camera = Box::new([0.; 20]);
         camera[16..19].copy_from_slice(&POINT);
+        super::scene::known(camera.as_ptr());
         writeln!(std::io::stdout(), "{} 0", camera.as_ptr() as u64)?;
         std::io::stdout().flush()?;
         Ok(Self { camera, ahead: 20., upside_down, start: Instant::now(), time })

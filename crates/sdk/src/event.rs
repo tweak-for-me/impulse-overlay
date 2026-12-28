@@ -1,7 +1,9 @@
 use types::{Error, InputEvent};
 
+use crate::{Pick, Sight};
+
 /// Told on the overlay's thread, one after another: hand it on and return.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The game's frame in its pixels, and the LUID of the GPU that textures for it have to be on. With the first one layers
     /// show, the next ones tell of a change.
@@ -12,6 +14,10 @@ pub enum Event {
     /// The mouse and the keyboard are the overlay's, or no longer. Over the game also when Windows refused, or the user went to
     /// another window: ask again for them then. In the game they come back by themselves.
     Interactive(bool),
+    /// Of the game's camera, for `Overlay::world`.
+    Sight(Sight),
+    /// The answer to `World::pick`.
+    Picked { at: [u32; 2], pick: Pick },
     /// The last one. Another overlay may open for the game.
     Closed(Result<(), Error>),
 }

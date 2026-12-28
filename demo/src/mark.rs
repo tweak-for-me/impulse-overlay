@@ -1,13 +1,14 @@
-//! Marks in a game's world, by its own camera.
+//! Marks in a game's world, by its own camera. Those made here come back with the next start: whether the game's places outlive it.
 
 use std::{
     env, fs,
+    io::Write,
     path::PathBuf,
     thread::{sleep, spawn},
     time::{Duration, Instant},
 };
 
-use camera::Vec3;
+use camera::{Vec3, upward};
 use overlay_host::{Mark, Pick, WorldCopy};
 use overlay_scan::{Memory, Path};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_F5, VK_F6, VK_F7, VK_F8};
@@ -38,36 +39,41 @@ pub fn run(game: &str, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<
         let (width, height) = host.size();
         width as f32 / height as f32
     };
-    let kept = env::temp_dir().join(format!("overlay-camera-{game}.txt"));
-    let turn = |found, took| println!("{found} matrices in {took:?}, turn the camera");
-    let mut matrix = memory.find_camera(&paths(&kept), || aspect(&host), time, turn)?;
+    let [kept, made] = ["camera", "marks"].map(|what| env::temp_dir().join(format!("overlay-{what}-{game}.txt")));
+    println!("turn the camera");
+    let shape = || (started.elapsed() < time).then(|| aspect(&host));
+    let found = memory.find_camera(&paths(&kept), shape, || true).ok_or("no live camera")?;
+    let mut matrix = found[0];
     println!("camera at {matrix:x} after {:.1?}", started.elapsed());
     if stand_in.is_none() && memory.camera_along(&paths(&kept), aspect(&host)) != Some(matrix) {
         let kept = kept.clone();
         // Seconds long: the host would fall silent.
-        spawn(move || match keep(pid, matrix, &kept) {
+        spawn(move || match keep(pid, &found, &kept) {
             Ok(count) => println!("{count} paths to the camera kept in {}", kept.display()),
             Err(error) => println!("no paths to the camera: {error}"),
         });
     }
 
-    let mut world = WorldCopy { matrix: matrix as u64, ..Default::default() };
+    let marks: Vec<Mark> = if stand_in.is_none() { places(&made) } else { Vec::new() };
+    println!("{} marks of the last time in {}", marks.len(), made.display());
+    let mut world = WorldCopy { matrix: matrix as u64, marks, ..Default::default() };
     let (mut up, mut keys, mut report) = ([0.; 3], [false; 4], Report::new(&host));
     let (mut clicks, mut picking, mut asked) = (Vec::new(), None, Instant::now());
     while started.elapsed() < time {
         host.update_atlas((picture::ATLAS, picture::ATLAS), None, &pixels)?;
         let before = world.clone();
         if let Some(camera) = memory.camera(matrix, aspect(&host)) {
-            // One frame looking down can mislead: over many the world's upward axis keeps its sign, the others cancel out.
             up = std::array::from_fn(|i| up[i] + camera.up[i]);
-            let upward = (0..3).max_by(|&a, &b| f32::total_cmp(&up[a].abs(), &up[b].abs())).unwrap_or(2);
-            world.flip = up[upward] < 0.;
+            let (upward, flip) = upward(up);
+            world.flip = flip;
             if let Some(at) = camera.at {
                 if world.marks.is_empty() {
                     world.marks = stand_in.map_or_else(|| grid(at, upward), |(_, from)| vec![Mark { from, ..mark([0.; 3]) }]);
                 }
                 if pressed(VK_F6, &mut keys[0]) {
-                    world.marks.push(mark(std::array::from_fn(|i| at[i] + camera.forward[i] * AHEAD)));
+                    let at = std::array::from_fn(|i| at[i] + camera.forward[i] * AHEAD);
+                    world.marks.push(mark(at));
+                    remember(&made, at)?;
                 }
             }
         }
@@ -94,6 +100,7 @@ pub fn run(game: &str, time: Duration, stand_in: Option<(Kind, u64)>) -> Result<
             if let Pick::Point(at) = result {
                 println!("surface at {click:?}: {at:?}, {:.1?} away", far(at));
                 world.marks.push(mark(at));
+                remember(&made, at)?;
             } else {
                 println!("surface at {click:?}: {result:?}");
             }
@@ -131,13 +138,22 @@ fn paths(kept: &PathBuf) -> Vec<Path> {
     fs::read_to_string(kept).unwrap_or_default().lines().filter_map(|line| line.parse().ok()).collect()
 }
 
-fn keep(pid: u32, matrix: usize, to: &PathBuf) -> Result<usize> {
-    let paths: Vec<String> = Memory::of(pid)?.paths_to(matrix)?.iter().map(Path::to_string).collect();
+fn keep(pid: u32, camera: &[usize], to: &PathBuf) -> Result<usize> {
+    let paths: Vec<String> = Memory::of(pid)?.paths_to(camera)?.iter().map(Path::to_string).collect();
     // What was kept may lead to it again.
     if !paths.is_empty() {
         fs::write(to, paths.join("\n"))?;
     }
     Ok(paths.len())
+}
+
+fn places(made: &PathBuf) -> Vec<Mark> {
+    let place = |line: &str| line.split(' ').filter_map(|part| part.parse().ok()).collect::<Vec<_>>().try_into().ok().map(mark);
+    fs::read_to_string(made).unwrap_or_default().lines().filter_map(place).collect()
+}
+
+fn remember(made: &PathBuf, [x, y, z]: Vec3) -> Result<()> {
+    Ok(writeln!(fs::File::options().create(true).append(true).open(made)?, "{x} {y} {z}")?)
 }
 
 fn mark(at: Vec3) -> Mark {

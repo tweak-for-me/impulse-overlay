@@ -3,12 +3,12 @@
 use std::{
     collections::BTreeMap,
     mem,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use types::Rect;
 
-use crate::{Cursor, Picture};
+use crate::{Cursor, Event, Mark, Picture, Pixels, world::Lens};
 
 /// Back to front: the app's order, then the older first.
 pub type Key = (i32, u32);
@@ -27,6 +27,23 @@ struct State {
     fresh: bool,
     closed: bool,
     wake: Option<Box<dyn Fn() + Send>>,
+    /// Counts the worlds, the last one is shown.
+    world: u32,
+    scene: Scene,
+    picks: u32,
+    /// Of the game.
+    frame: Option<(u32, u32)>,
+    told: Vec<Event>,
+}
+
+/// What a world wants shown.
+#[derive(Clone, Default)]
+pub struct Scene {
+    pub lens: Option<Lens>,
+    pub atlas: Option<Arc<Pixels>>,
+    pub marks: Arc<[Mark]>,
+    /// With its number.
+    pub pick: Option<(u32, [u32; 2])>,
 }
 
 pub struct Wish {
@@ -56,6 +73,9 @@ pub struct Order {
     pub fresh: bool,
     /// The call that asks for the input. `None`: the game keeps it, never lost to nothing shown.
     pub ask: Option<u32>,
+    pub scene: Scene,
+    /// By others than the overlay's thread, for the app.
+    pub told: Vec<Event>,
 }
 
 impl Wish {
@@ -69,6 +89,15 @@ impl Wish {
             (_, None) => None,
         };
         (self.at, self.picture) = (at, picture);
+    }
+}
+
+impl State {
+    fn enter(&mut self) -> u32 {
+        self.world += 1;
+        self.scene = Scene::default();
+        self.told.clear();
+        self.world
     }
 }
 
@@ -123,6 +152,52 @@ impl Desk {
         self.lock().closed
     }
 
+    /// The world's number: the one before has ended.
+    pub fn enter(&self) -> u32 {
+        self.change(State::enter)
+    }
+
+    pub fn leave(&self, world: u32) {
+        self.change(|state| (state.world == world).then(|| state.enter()));
+    }
+
+    pub fn scene(&self, world: u32, change: impl FnOnce(&mut Scene)) {
+        self.change(|state| {
+            if state.world == world {
+                change(&mut state.scene);
+            }
+        });
+    }
+
+    pub fn pick(&self, world: u32, at: [u32; 2]) {
+        self.change(|state| {
+            if state.world == world {
+                state.picks += 1;
+                state.scene.pick = Some((state.picks, at));
+            }
+        });
+    }
+
+    pub fn tell(&self, world: u32, event: Event) {
+        self.change(|state| state.told.extend((state.world == world).then_some(event)));
+    }
+
+    pub fn framed(&self, size: (u32, u32)) {
+        self.lock().frame = Some(size);
+    }
+
+    /// `None`: this world has ended. `Some(None)`: the game shows nothing yet.
+    pub fn frame(&self, world: u32) -> Option<Option<(u32, u32)>> {
+        let state = self.lock();
+        (state.world == world && !state.closed).then_some(state.frame)
+    }
+
+    /// The camera chosen, and the frame it shows.
+    pub fn lens(&self, world: u32) -> Option<(Lens, (u32, u32))> {
+        let state = self.lock();
+        (state.world == world && !state.closed).then_some(state.scene.lens.zip(state.frame)).flatten()
+    }
+
     /// From now on. What was wanted before is found by the first look.
     pub fn wake_by(&self, wake: Box<dyn Fn() + Send>) {
         self.lock().wake = Some(wake);
@@ -147,7 +222,7 @@ impl Desk {
         };
         let layers: Vec<_> = state.wishes.iter_mut().filter_map(layer).collect();
         let ask = (interactive && layers.iter().any(|layer| layer.input)).then_some(asked);
-        Order { layers, fresh, ask }
+        Order { layers, fresh, ask, scene: state.scene.clone(), told: mem::take(&mut state.told) }
     }
 }
 

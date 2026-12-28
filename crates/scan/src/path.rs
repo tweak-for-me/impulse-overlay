@@ -1,11 +1,11 @@
 //! The ways from a module's own memory to a matrix. An address dies with the process, and Unity moves its camera in play: a way outlives both.
 //! After the game's update it leads nowhere.
 
-use std::{collections::HashSet, fmt, str::FromStr};
+use std::{collections::HashSet, fmt, str::FromStr, sync::PoisonError, thread, time::Duration};
 
 use windows::Win32::{
     Foundation::HMODULE,
-    System::ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleBaseNameW, K32GetModuleInformation, LIST_MODULES_ALL, MODULEINFO},
+    System::ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleFileNameExW, K32GetModuleInformation, LIST_MODULES_ALL, MODULEINFO},
 };
 
 use crate::{Memory, Result, in_the_world};
@@ -18,6 +18,8 @@ const STEPS: usize = 3;
 const HOLDERS: usize = 3000;
 /// Ways given, the shortest first.
 const PATHS: usize = 200;
+/// Enshrouded holds its camera by pointers it writes anew within each frame: these looks, a millisecond apart, take more than one.
+const LOOKS: usize = 20;
 /// A power of two.
 const PAGES: usize = 1 << 18;
 
@@ -49,20 +51,24 @@ impl FromStr for Path {
     }
 }
 
-struct Module {
+/// By its file.
+#[derive(Clone)]
+pub struct Module {
     name: String,
     base: usize,
     size: usize,
 }
 
-/// A place and the steps from it to the matrix.
+/// A place and the steps from it to the camera.
 type Holder = (usize, Vec<usize>);
 
 impl Memory {
-    /// The ways to a matrix that was found, to keep for the next time. Takes a few reads of the game's whole memory, as quiet as a search.
-    pub fn paths_to(&self, matrix: usize) -> Result<Vec<Path>> {
-        let modules = self.modules()?;
-        let (mut holders, mut paths, mut known) = (vec![(matrix, Vec::new())], Vec::new(), HashSet::new());
+    /// The ways to a camera that was found, to keep for the next time, by any of its `places`: nothing leads to one on a stack.
+    /// Takes a few reads of the game's whole memory, as quiet as a search.
+    pub fn paths_to(&self, places: &[usize]) -> Result<Vec<Path>> {
+        let (modules, heaps) = (self.modules()?, self.heaps(false));
+        let kept = places.iter().filter(|at| heaps.iter().any(|(base, size)| (*base..base + size).contains(at)));
+        let (mut holders, mut paths, mut known) = (kept.map(|&at| (at, Vec::new())).collect(), Vec::new(), HashSet::new());
         for left in (0..=STEPS).rev() {
             let mut further = Vec::new();
             for (at, steps) in holders {
@@ -81,18 +87,28 @@ impl Memory {
         Ok(paths)
     }
 
-    /// The camera most of the `paths` lead to now. Takes a millisecond or two and no turn of the camera.
+    /// The camera most of the `paths` lead to now. Takes a few milliseconds and no turn of the camera.
     pub fn camera_along(&self, paths: &[Path], aspect: f32) -> Option<usize> {
-        let modules = if paths.is_empty() { Vec::new() } else { self.modules().ok()? };
+        if paths.is_empty() {
+            return None;
+        }
+        let modules = self.modules().ok()?;
         let end = |path: &Path| {
             let module = modules.iter().find(|module| module.name == path.module)?;
             path.steps.iter().try_fold(module.base.checked_add(path.at)?, |at, step| self.pointer(at)?.checked_add(*step))
         };
-        let mut ends: Vec<usize> = paths.iter().filter_map(end).collect();
-        ends.sort_unstable();
-        let mut ends: Vec<&[usize]> = ends.chunk_by(|a, b| a == b).collect();
-        ends.sort_by_key(|same| std::cmp::Reverse(same.len()));
-        ends.into_iter().map(|same| same[0]).find(|&at| self.matrix(at).is_some_and(|matrix| in_the_world(&matrix, aspect)))
+        let look = || {
+            let mut ends: Vec<usize> = paths.iter().filter_map(end).collect();
+            ends.sort_unstable();
+            let mut ends: Vec<&[usize]> = ends.chunk_by(|a, b| a == b).collect();
+            ends.sort_by_key(|same| std::cmp::Reverse(same.len()));
+            ends.into_iter().map(|same| same[0]).find(|&at| self.matrix(at).is_some_and(|matrix| in_the_world(&matrix, aspect)))
+        };
+        let again = |_| {
+            thread::sleep(Duration::from_millis(1));
+            look()
+        };
+        look().or_else(|| (1..LOOKS).find_map(again))
     }
 
     /// The pointers to one of `ends` or a little before it, the closest first.
@@ -107,7 +123,7 @@ impl Memory {
             let step = ends.get(end)?.0 - word;
             (step < REACH).then_some((step, at, end))
         };
-        let mut found = self.read(0, |base, bytes, found| {
+        let mut found = self.read(self.heaps(false), 0, |base, bytes, found| {
             let places = (base..).step_by(self.pointer);
             if self.pointer == 4 {
                 found.extend(places.zip(bytes.as_chunks().0).filter_map(|(at, word)| look(at, u32::from_le_bytes(*word) as usize)));
@@ -124,23 +140,32 @@ impl Memory {
         self.fill(at, &mut bytes[..self.pointer]).then(|| u64::from_le_bytes(bytes) as usize)
     }
 
+    /// The game's own, by their files from its folder: nothing in a driver, a runtime or an overlay leads to its camera the next time.
     fn modules(&self) -> Result<Vec<Module>> {
         let (mut handles, mut bytes) = ([HMODULE::default(); 1024], 0);
-        // SAFETY: the sizes are the arrays'; a module that goes meanwhile only has no name.
+        // SAFETY: the sizes are the array's.
         unsafe {
             K32EnumProcessModulesEx(self.handle(), handles.as_mut_ptr(), size_of_val(&handles) as u32, &mut bytes, LIST_MODULES_ALL.0)
                 .ok()?;
-            let handles = handles.iter().take(bytes as usize / size_of::<HMODULE>());
-            Ok(handles
-                .map(|&handle| {
-                    let (mut name, mut module) = ([0; 260], MODULEINFO::default());
-                    let length = K32GetModuleBaseNameW(self.handle(), Some(handle), &mut name) as usize;
-                    let _ = K32GetModuleInformation(self.handle(), handle, &mut module, size_of_val(&module) as u32);
-                    let name = String::from_utf16_lossy(&name[..length]).to_lowercase();
-                    Module { name, base: module.lpBaseOfDll as usize, size: module.SizeOfImage as usize }
-                })
-                .collect())
         }
+        let mut seen = self.modules.lock().unwrap_or_else(PoisonError::into_inner);
+        let handles = handles.iter().take(bytes as usize / size_of::<HMODULE>());
+        let all: Vec<Module> = handles.map(|&at| seen.entry(at.0 as usize).or_insert_with(|| self.module(at)).clone()).collect();
+        // The first is the program.
+        let home = all.first().and_then(|game| game.name.rsplit_once('\\')).map_or(String::new(), |(folder, _)| format!("{folder}\\"));
+        let own = |module: Module| Some(Module { name: module.name.strip_prefix(&home)?.to_owned(), ..module });
+        Ok(all.into_iter().filter_map(own).collect())
+    }
+
+    fn module(&self, handle: HMODULE) -> Module {
+        let (mut name, mut module) = ([0; 1024], MODULEINFO::default());
+        // SAFETY: the sizes are the arrays'; a module that goes meanwhile only has no name.
+        let length = unsafe {
+            let _ = K32GetModuleInformation(self.handle(), handle, &mut module, size_of_val(&module) as u32);
+            K32GetModuleFileNameExW(Some(self.handle()), Some(handle), &mut name) as usize
+        };
+        let name = String::from_utf16_lossy(&name[..length]).to_lowercase();
+        Module { name, base: module.lpBaseOfDll as usize, size: module.SizeOfImage as usize }
     }
 }
 
@@ -178,12 +203,12 @@ mod tests {
             address
         };
         let memory = Memory::of(std::process::id())?;
-        let paths = memory.paths_to(put(20.))?;
+        let paths = memory.paths_to(&[put(20.)])?;
         let kept: Vec<Path> = paths.iter().map(|path| path.to_string().parse()).collect::<Result<_>>()?;
         assert_eq!(kept, paths);
         let moved = put(70.);
         assert_eq!(memory.camera_along(&kept, SHAPE), Some(moved));
-        assert_eq!(memory.find_camera(&kept, || SHAPE, std::time::Duration::from_secs(1), |_, _| {})?, moved);
+        assert_eq!(memory.find_camera(&kept, || Some(SHAPE), || true), Some(vec![moved]));
         Ok(())
     }
 }

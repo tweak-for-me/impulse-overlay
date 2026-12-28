@@ -17,8 +17,8 @@ pub use layout::{Layout, LayoutCopy, MAX_REGIONS, Region};
 pub use note::Note;
 pub use pick::{Pick, Picks, Request};
 pub use timing::{Publication, Sample, Timings};
-pub use types::InputEvent;
-pub use world::{MAX_MARKS, Mark, Sprite, World, WorldCopy};
+pub use types::{InputEvent, Sprite};
+pub use world::{MAX_MARKS, Mark, World, WorldCopy};
 
 /// The release line, `major.minor`: a host and a DLL of one line understand each other, whatever their patches.
 pub const VERSION: u32 = number(env!("CARGO_PKG_VERSION_MAJOR")) * 1000 + number(env!("CARGO_PKG_VERSION_MINOR"));

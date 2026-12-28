@@ -18,9 +18,11 @@ over = ["dep:overlay-window"]
 inject = ["inside", "dep:overlay-inject"]
 
 [dependencies]
+camera.workspace = true
 gpu.workspace = true
 overlay-host = { workspace = true, optional = true }
 overlay-inject = { workspace = true, optional = true }
+overlay-scan.workspace = true
 overlay-window = { workspace = true, optional = true }
 types.workspace = true
 windows = { workspace = true, features = [

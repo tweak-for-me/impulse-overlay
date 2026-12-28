@@ -83,7 +83,7 @@ fn moving_and_wrapping_match_a_clean_repaint() {
 }
 
 /// The atlas: a disc with a dark rim.
-pub const DISC: Sprite = Sprite { corner: [0, 0], size: [ATLAS as u16; 2], anchor: [ATLAS as u16 / 2; 2] };
+pub const DISC: Sprite = Sprite { corner: [0, 0], size: [ATLAS as u16; 2], anchor: [ATLAS as i16 / 2; 2] };
 pub const DISC_COLOUR: [u8; 4] = [255, 0, 255, 255];
 pub const ATLAS: u32 = 16;
 

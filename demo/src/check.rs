@@ -9,6 +9,7 @@ pub mod over;
 pub mod preview;
 pub mod regions;
 pub mod sdk;
+pub mod world;
 
 use std::{
     env,

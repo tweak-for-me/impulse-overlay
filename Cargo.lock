@@ -339,9 +339,11 @@ dependencies = [
 name = "overlay-sdk"
 version = "0.1.1"
 dependencies = [
+ "overlay-camera",
  "overlay-gpu",
  "overlay-host",
  "overlay-inject",
+ "overlay-scan",
  "overlay-types",
  "overlay-window",
  "windows",

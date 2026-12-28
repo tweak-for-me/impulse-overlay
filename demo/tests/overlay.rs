@@ -65,6 +65,19 @@ fn a_mark_from_analytic_depth_stays_put_as_the_camera_moves() {
 }
 
 #[test]
+fn an_app_of_the_sdk_marks_the_world_of_every_game() {
+    build();
+    std::thread::scope(|scope| {
+        for api in ["d3d9", "d3d11", "d3d12", "opengl", "vulkan"] {
+            scope.spawn(move || demo(&["check", "world", api]));
+        }
+        for scene in ["d3d11", "d3d12", "vulkan"] {
+            scope.spawn(move || demo(&["check", "world", "pick", scene]));
+        }
+    });
+}
+
+#[test]
 fn draws_in_d3d11() {
     draws("d3d11");
 }

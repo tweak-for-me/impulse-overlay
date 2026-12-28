@@ -2,9 +2,14 @@
 
 use std::collections::HashMap;
 
-use camera::{Camera, Depth, Vec3, length};
+use camera::{Camera, Depth, Vec3, dot, length, upward};
 
 use crate::Memory;
+
+/// Two copies are read one after another, and the camera moves meanwhile.
+const ALIKE: f32 = 0.01;
+/// The least cosine between their facings: the mouse may turn the camera most between the reads.
+const ALONG: f32 = 0.9;
 
 /// Candidates over time.
 pub struct Follow(Vec<Candidate>);
@@ -15,6 +20,7 @@ struct Candidate {
     /// At each sample.
     facing: Vec<Option<Vec3>>,
     up: Vec3,
+    seen: Option<Camera>,
     reversed: Option<bool>,
     changes: usize,
     valid: usize,
@@ -29,7 +35,8 @@ impl Follow {
         for one in &mut self.0 {
             let matrix = memory.matrix(one.address);
             one.reversed = one.reversed.or_else(|| Some(Depth::of(matrix.as_ref()?, aspect, false)?.reversed()));
-            let now = matrix.and_then(|matrix| Camera::of(&matrix, aspect)).map(|camera| {
+            one.seen = matrix.and_then(|matrix| Camera::of(&matrix, aspect));
+            let now = one.seen.map(|camera| {
                 let scale = length(camera.up);
                 one.up = std::array::from_fn(|i| one.up[i] + camera.up[i] / scale);
                 camera.forward
@@ -55,8 +62,8 @@ impl Follow {
         Self::new(self.0.into_iter().filter(|one| one.changes > 0 && one.valid == one.facing.len()).map(|one| one.address).collect())
     }
 
-    /// Those that keep up with the most changed one, the first to get each facing first.
-    pub fn live(&self) -> Vec<usize> {
+    /// Those that keep up with the most changed one, the first to get each facing first; with how late they are, in samples.
+    pub fn live(&self) -> Vec<(usize, f32)> {
         let key = |facing: Vec3| facing.map(f32::to_bits);
         let mut first = HashMap::new();
         for sample in 0..self.0.first().map_or(0, |one| one.facing.len()) {
@@ -81,7 +88,22 @@ impl Follow {
         };
         let mut ranked: Vec<_> = live.into_iter().map(rank).collect();
         ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-        ranked.into_iter().map(|(_, _, address)| address).collect()
+        ranked.into_iter().map(|(_, late, address)| (address, late)).collect()
+    }
+
+    /// Those of `live` that are as good as the one at `camera`, which is first: other places a game keeps the same matrix in. Not the
+    /// last frame's, nor another lens, origin or side.
+    pub fn copies(&self, live: &[(usize, f32)], camera: usize) -> Vec<usize> {
+        let seen = |address| self.0.iter().find(|one| one.address == address)?.seen;
+        let late = |address| live.iter().find(|one| one.0 == address).map_or(0., |one| one.1);
+        let same = |other: usize| {
+            let (one, other) = (seen(camera)?, seen(other)?);
+            let ((a, b), (from, to)) = (one.at.zip(other.at)?, (length(one.up), length(other.up)));
+            let lens = (from / to - 1.).abs() < ALIKE && dot(one.forward, other.forward) > ALONG;
+            Some(lens && length([0, 1, 2].map(|i| a[i] - b[i])) < ALIKE * length(a))
+        };
+        let others = live.iter().filter(|(address, after)| *address != camera && after - late(camera) < 1. && same(*address) == Some(true));
+        std::iter::once(camera).chain(others.map(|(address, _)| *address)).collect()
     }
 }
 
@@ -91,10 +113,9 @@ fn vertical(live: &[&Candidate]) -> Option<(usize, f32)> {
     let mut present = 0;
     for one in live.iter().filter(|one| matches!(one.facing.last(), Some(Some(_)))) {
         present += 1;
-        let up = one.up.map(f32::abs);
-        let axis = (0..3).max_by(|&a, &b| up[a].total_cmp(&up[b]))?;
-        if up[axis] > 0.5 * one.valid as f32 {
-            votes[axis][usize::from(one.up[axis] > 0.)] += 1;
+        let (axis, down) = upward(one.up);
+        if one.up[axis].abs() > 0.5 * one.valid as f32 {
+            votes[axis][usize::from(!down)] += 1;
         }
     }
     for (axis, [negative, positive]) in votes.into_iter().enumerate() {
@@ -107,7 +128,31 @@ fn vertical(live: &[&Candidate]) -> Option<(usize, f32)> {
 
 #[cfg(test)]
 mod tests {
+    use camera::Pose;
+
     use super::*;
+
+    fn live(all: Vec<Candidate>) -> Vec<usize> {
+        Follow(all).live().into_iter().map(|(address, _)| address).collect()
+    }
+
+    #[test]
+    fn other_places_of_the_camera_are_told_from_other_cameras() {
+        let seen = |at, yaw, fov| Camera::of(&Pose { at, turn: [5., yaw, 0.], fov }.matrix(1.6), 1.6);
+        let view = |address, lag: usize, at, fov| Candidate {
+            address,
+            seen: seen(at, 40., fov),
+            facing: (0usize..40).map(|i| Some([i.saturating_sub(lag) as f32, 0., 0.])).collect(),
+            valid: 40,
+            changes: 39 - lag,
+            ..Default::default()
+        };
+        let at = [900., -400., 35.];
+        let (last_frame, weapon, elsewhere) = (view(3, 6, at, 90.), view(4, 0, at, 60.), view(5, 0, [900., 1648., 35.], 90.));
+        let side = Candidate { seen: seen(at, 130., 90.), ..view(6, 0, at, 90.) };
+        let follow = Follow(vec![view(1, 0, at, 90.), view(2, 0, [900.2, -400., 35.], 90.), last_frame, weapon, elsewhere, side]);
+        assert_eq!(follow.copies(&follow.live(), 1), [1, 2]);
+    }
 
     #[test]
     fn the_reflection_can_turn_first_but_the_views_that_agree_come_first() {
@@ -117,18 +162,18 @@ mod tests {
                     let mut up = [0.; 3];
                     up[axis] = if reflected { -sign } else { sign } * 10.;
                     let facing = (0usize..10).map(|i| Some([i.saturating_sub(lag) as f32, 0., 0.])).collect();
-                    Candidate { address, up, facing, valid: 10, changes, reversed: Some(false) }
+                    Candidate { address, up, facing, valid: 10, changes, reversed: Some(false), seen: None }
                 };
                 let water = || view(1, 0, true, 9);
                 let camera = || view(2, 1, false, 8);
                 let later = view(3, 2, false, 7);
                 let still = view(4, 10, true, 0);
-                assert_eq!(Follow(vec![later, water(), still, camera()]).live(), [2, 3, 1]);
-                assert_eq!(Follow(vec![camera(), water()]).live(), [1, 2]);
+                assert_eq!(live(vec![later, water(), still, camera()]), [2, 3, 1]);
+                assert_eq!(live(vec![camera(), water()]), [1, 2]);
 
                 let drawn = |address| Candidate { reversed: Some(true), ..view(address, 2, false, 7) };
                 let water_drawn = Candidate { address: 6, reversed: Some(true), ..water() };
-                assert_eq!(Follow(vec![camera(), water_drawn, drawn(5)]).live(), [5, 2, 6]);
+                assert_eq!(live(vec![camera(), water_drawn, drawn(5)]), [5, 2, 6]);
 
                 let gone = |address| {
                     let mut one = view(address, 1, false, 7);
@@ -136,7 +181,7 @@ mod tests {
                     one.valid -= 1;
                     one
                 };
-                assert_eq!(Follow(vec![camera(), water(), gone(4), gone(5)]).live()[0], 1);
+                assert_eq!(live(vec![camera(), water(), gone(4), gone(5)])[0], 1);
             }
         }
     }
@@ -152,6 +197,6 @@ mod tests {
         };
         let live = one(1, 59, (0..180).map(|at| Some([(at / 3) as f32, 0., 0.])).collect());
         let gone = one(2, 139, (0..180).map(|at| (at < 140).then_some([0., at as f32, 0.])).collect());
-        assert_eq!(Follow(vec![gone, live]).live(), [1]);
+        assert_eq!(self::live(vec![gone, live]), [1]);
     }
 }
