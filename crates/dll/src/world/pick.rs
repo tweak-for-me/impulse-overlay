@@ -1,4 +1,5 @@
-//! One click: the depth and the camera of one frame. The GPU gives the depth a few frames later.
+//! The app's clicks, and those of an aim one after another: the depth and the camera of one frame. The GPU gives the depth a few frames
+//! later.
 
 use std::{
     sync::atomic::Ordering::Relaxed,
@@ -6,12 +7,12 @@ use std::{
 };
 
 use camera::Depth;
-use protocol::{Block, Pick, Request};
+use protocol::{Block, Extended, Pick, Request};
 
-use super::World;
+use super::{World, relief::Relief};
 use crate::draw::{
     Frame, Renderer, Source, Target,
-    depth::{Click, Sample, Watched},
+    depth::{Click, Watched},
 };
 
 /// For a frame with depth. A generated one has none, and may come without the Present we saw begin it.
@@ -26,8 +27,23 @@ struct View {
     flip: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Host(Request),
+    Aim([u32; 2]),
+}
+
+impl Ask {
+    fn pixel(self) -> [u32; 2] {
+        match self {
+            Self::Host(request) => request.pixel(),
+            Self::Aim(pixel) => pixel,
+        }
+    }
+}
+
 pub(super) struct Picking {
-    request: Request,
+    ask: Ask,
     view: View,
     since: Instant,
     step: Step,
@@ -50,7 +66,34 @@ fn surface(projection: &Depth, uv: [f32; 2], value: f32) -> Pick {
 }
 
 impl World {
-    pub fn pick(&mut self, block: &Block, request: Request, frame: &Frame, target: &Target, renderer: &mut Renderer) -> Option<Pick> {
+    /// Once per frame, after `show`. Whether the host has its answer.
+    pub fn look(&mut self, Extended { block, picks, .. }: &Extended, frame: &Frame, target: &Target, renderer: &mut Renderer) -> bool {
+        let Some(ask) = picks.pending().map(Ask::Host).or(self.ring.aimed().map(Ask::Aim)) else {
+            // An aim taken away: the renderer holds textures of the game.
+            if let Some(Picking { step: Step::Watching(_), .. }) = self.picking.take() {
+                let _ = renderer.close_depth(target);
+            }
+            return false;
+        };
+        let Some(answer) = self.pick(block, ask, frame, target, renderer) else { return false };
+        match ask {
+            Ask::Host(request) => {
+                picks.answer(request, answer);
+                true
+            }
+            Ask::Aim(_) => {
+                // Another frame will tell.
+                if !matches!(answer, Pick::Point(_) | Pick::Changed) {
+                    self.ring.lies(None);
+                }
+                // At once the next: the relief is three frames old at best.
+                self.pick(block, ask, frame, target, renderer);
+                false
+            }
+        }
+    }
+
+    fn pick(&mut self, block: &Block, ask: Ask, frame: &Frame, target: &Target, renderer: &mut Renderer) -> Option<Pick> {
         let (Source::Dxgi(chain) | Source::Vulkan(chain) | Source::OpenGl(chain) | Source::D3D9(chain)) = frame.source;
         let size = [frame.width, frame.height];
         let view =
@@ -61,12 +104,12 @@ impl World {
         let old = self.picking.take();
         // First of all: until then the renderer holds textures of the game.
         let closed = matches!(old, Some(Picking { step: Step::Watching(_), .. })).then(|| renderer.close_depth(target));
-        let mut now = match old.filter(|old| old.request == request) {
+        let mut now = match old.filter(|old| old.ask == ask) {
             Some(old) if current && old.view == view && self.copy.lag == 0 => old,
             Some(_) => return Some(Pick::Changed),
             None if !current => return None,
             None if self.copy.matrix == 0 || self.copy.lag != 0 => return Some(Pick::NoCamera),
-            None => Picking { request, view, since: Instant::now(), step: Step::Waiting },
+            None => Picking { ask, view, since: Instant::now(), step: Step::Waiting },
         };
         let miss = match (now.step, closed) {
             (Step::Watching(frame), Some(closed)) if frame.over() => match closed {
@@ -85,8 +128,13 @@ impl World {
                     self.picking = Some(Picking { step: Step::Reading(frame, projection), ..now });
                     return None;
                 }
-                Ok(Some(Sample { value, uv: [x, y] })) => {
-                    return Some(surface(&projection, [x, if upside_down { 1. - y } else { y }], value));
+                Ok(Some(sample)) => {
+                    let sample = if upside_down { sample.turned() } else { sample };
+                    let answer = surface(&projection, sample.at, sample.depth);
+                    if matches!((ask, &answer), (Ask::Aim(_), Pick::Point(_))) {
+                        self.ring.lies(Some(Relief::new(projection, sample)));
+                    }
+                    return Some(answer);
                 }
                 _ => return Some(Pick::Failed),
             },
@@ -97,7 +145,7 @@ impl World {
         if miss.is_some() && now.since.elapsed() > LIMIT {
             return miss;
         }
-        let [x, mut y] = request.pixel();
+        let [x, mut y] = ask.pixel();
         if upside_down {
             y = size[1].saturating_sub(y + 1);
         }

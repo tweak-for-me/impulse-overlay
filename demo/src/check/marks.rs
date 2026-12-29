@@ -105,7 +105,9 @@ pub fn pick(mode: &crate::game::pick::Mode) -> Result<()> {
         times.extend(trace.drain().map(|sample| sample.ns));
     }
     trace.select(0);
-    if worst > 0.001 || times.is_empty() || trace.lost() != 0 || host.counters().drawn != 0 {
+    // The first of several samples is not in the pixel's middle.
+    let most = if mode.samples > 1 { 0.05 } else { 0.001 };
+    if worst > most || times.is_empty() || trace.lost() != 0 || host.counters().drawn != 0 {
         return Err(format!("pick without UI: {at:?}, worst {worst}, frames {}", times.len()).into());
     }
     println!("{how}, 64 picks, worst {worst:.6} units, {} Presents, CPU us mean p50 p95 p99 max {}", times.len(), distribution(times));

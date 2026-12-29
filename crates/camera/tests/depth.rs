@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "a test that fails says where")]
 
-use overlay_camera::{Camera, Depth, Pose, Vec3, length};
+use overlay_camera::{Camera, Depth, Pose, Vec3, dot, length};
 
 const ASPECT: f32 = 16. / 9.;
 const POSE: Pose = Pose { at: [120., -34., 56.], turn: [-20., 130., 5.], fov: 90. };
@@ -36,6 +36,41 @@ fn one_surface_in_both_layouts_and_both_depth_directions() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_flat_surface_nears_evenly_and_a_way_meets_its_pixel() {
+    let [forward, right, up] = POSE.axes();
+    let point = [0, 1, 2].map(|i| POSE.at[i] + forward[i] * 25. - right[i] * 10. + up[i] * 5.);
+    let floor = [0.1, -0.2, 0.97];
+    let floor = floor.map(|v| v / length(floor));
+    for flip in [false, true] {
+        let mut m = POSE.matrix(ASPECT);
+        for row in m.as_chunks_mut::<4>().0 {
+            row[2] = -1e-4 * row[3];
+            row[1] *= if flip { -1. } else { 1. };
+        }
+        m[14] += 0.1;
+        let (clip, depth) = (Camera::of(&m, ASPECT).unwrap().clip, Depth::of(&m, ASPECT, flip).unwrap());
+        // Where on the floor through `point` a pixel looks, and its depth there.
+        let sample = |uv: [f32; 2]| {
+            let way = clip.way(uv, flip);
+            let from = [0, 1, 2].map(|i| point[i] - POSE.at[i]);
+            0.1 / (dot(from, floor) / dot(way, floor)) - 1e-4
+        };
+        let uv = [0.3, 0.5 - ASPECT * 0.1];
+        let [x, y] = clip.along(clip.way(uv, flip), flip).unwrap();
+        assert!((x - uv[0]).abs() < 1e-6 && (y - uv[1]).abs() < 1e-6);
+        near(depth.pick(uv, sample(uv)).unwrap(), point, 0.002);
+        let to = depth.to(point);
+        near(depth.way(uv).map(|v| v / depth.near(uv, sample(uv))), to, 0.002);
+        let ([x, y], deep) = depth.along(to).unwrap();
+        assert!((x - uv[0]).abs() < 1e-5 && (y - uv[1]).abs() < 1e-5 && (deep - 25.).abs() < 1e-3);
+        let nears = [0., 0.1, 0.2].map(|by| [uv[0] + by, uv[1] - by / 2.]).map(|uv| depth.near(uv, sample(uv)));
+        assert!((nears[1] * 2. - nears[0] - nears[2]).abs() < 1e-5 && nears[0] != nears[2], "{nears:?}");
+        assert_eq!([0., 1., f32::NAN].map(|clear| depth.near(uv, clear)), [0.; 3]);
+        assert!(depth.unit().into_iter().zip([0.5, 0.5 * ASPECT]).all(|(got, want)| (got - want).abs() < 1e-5));
     }
 }
 

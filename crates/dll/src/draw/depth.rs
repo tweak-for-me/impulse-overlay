@@ -1,7 +1,10 @@
-//! The game's depth for one click: the texel under the cursor, out of the frame between two Presents. Each API finds it its own way.
+//! The game's depth for one click: the texels around the cursor, out of the frame between two Presents. Each API finds it its own way.
 
+mod patch;
 #[cfg(test)]
 mod tests;
+use patch::WIDEST;
+pub use patch::{Net, SIDE, Sample};
 #[cfg(test)]
 pub use tests::turn;
 
@@ -211,19 +214,6 @@ pub struct Spot {
     pub texel: [u32; 2],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sample {
-    pub value: f32,
-    /// The texel's centre, from the top left.
-    pub uv: [f32; 2],
-}
-
-impl Spot {
-    pub fn sample(self, value: f32) -> Sample {
-        Sample { value, uv: [0, 1].map(|i| (self.texel[i] as f32 + 0.5) / self.size[i] as f32) }
-    }
-}
-
 impl Click {
     /// None outside the screen: it may be smaller than when it was clicked.
     pub fn new(size: [u32; 2], pixel: [u32; 2]) -> Option<Self> {
@@ -340,14 +330,16 @@ impl Texel {
     }
 }
 
-/// The textures of the frame, for an API whose game says when it is done writing one. Each has a place for its texel in a buffer of
-/// `PLACES` that the CPU reads.
+/// The textures of the frame, for an API whose game says when it is done writing one. Each has its room in a buffer of `PLACES` words
+/// that the CPU reads: a word for the click's texel, then the rows of the net with the texels between its own.
 #[derive(Default)]
 pub struct Written {
     /// Of the first texture.
     first: usize,
     all: Vec<One>,
     scene: usize,
+    /// Its frame is the one under way: the game's next ones would write over it, and for nobody.
+    open: bool,
 }
 
 struct One {
@@ -358,37 +350,56 @@ struct One {
     times: u32,
 }
 
-/// What a place holds until the GPU has written to it.
+/// What a room begins with until the GPU has written to it.
 const NOTHING: u32 = u32::MAX;
 
 impl Written {
     const MOST: usize = 16;
-    pub const PLACES: usize = 64 * Self::MOST;
+    const ROW: usize = SIDE * WIDEST;
+    const ROOM: usize = 1 + SIDE * Self::ROW;
+    const TURN: usize = Self::MOST * Self::ROOM;
+    pub const PLACES: usize = 4 * Self::TURN;
 
-    /// Other places for every click: the game may run a list again, or have one on its way, that writes to those before.
+    /// Another room for every click: the game may run a list again, or have one on its way, that writes to those before.
     ///
     /// # Safety
     /// `at` has `PLACES`.
     pub unsafe fn next(&mut self, at: *mut u32) {
-        *self = Self { first: (self.first + Self::MOST) % Self::PLACES, ..Self::default() };
+        *self = Self { first: (self.first + Self::TURN) % Self::PLACES, open: true, ..Self::default() };
         // SAFETY: as the caller says.
-        (self.first..self.first + Self::MOST).for_each(|place| unsafe { at.add(place).write_volatile(NOTHING) });
+        (0..Self::MOST).for_each(|one| unsafe { at.add(self.first + one * Self::ROOM).write_volatile(NOTHING) });
     }
 
-    /// The last writing counts.
+    /// Where its room begins. The last writing counts.
     pub fn place(&mut self, texture: u64, size: [u32; 2], spot: Spot, texel: Texel) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
         if let Some(at) = self.all.iter().position(|one| one.texture == texture) {
             self.all[at].times += 1;
             self.all[at].spot = spot;
-            return Some(self.first + at);
+            return Some(self.first + at * Self::ROOM);
         }
         (self.all.len() < Self::MOST).then(|| self.all.push(One { texture, size, spot, texel, times: 1 }))?;
-        Some(self.first + self.all.len() - 1)
+        Some(self.first + (self.all.len() - 1) * Self::ROOM)
+    }
+
+    /// What to copy into a room: to which of its words, from which texel on and how many. The click's own comes last: it tells that all
+    /// are there.
+    pub fn copies(spot: Spot) -> impl Iterator<Item = (usize, [u32; 2], u32)> {
+        let Net { corner: [left, top], sides: [columns, rows], step } = spot.net();
+        let row = move |row: u32| (Self::row(row as usize), [left, top + row * step], columns * step);
+        (0..rows).map(row).chain([(0, spot.texel, 1)])
+    }
+
+    fn row(row: usize) -> usize {
+        1 + row * Self::ROW
     }
 
     /// The largest, written the most: a copy in half the size is the interface's or an effect's. When the frame has ended. Why there is
     /// none, if so.
     pub fn choose(&mut self, click: &Click) -> Option<String> {
+        self.open = false;
         let rank = |(index, one): (usize, &One)| {
             let spot = click.settled(one.size)?;
             Some(((spot.size[0] * spot.size[1], one.times, Self::MOST - index), index, spot))
@@ -406,9 +417,20 @@ impl Written {
     /// `at` has `PLACES`.
     pub unsafe fn scene(&self, at: *const u32) -> Option<Sample> {
         let one = self.all.get(self.scene)?;
-        // SAFETY: as the caller says.
-        let bits = unsafe { at.add(self.first + self.scene).read_volatile() };
+        let room = self.first + self.scene * Self::ROOM;
+        let bits = |word: usize, texel: usize| {
+            let bytes = one.texel.bytes() as usize;
+            // SAFETY: as the caller says; a texel lies on a multiple of its size.
+            unsafe {
+                let place = at.add(room + word).byte_add(texel * bytes);
+                if bytes == 2 { place.cast::<u16>().read_volatile().into() } else { place.read_volatile() }
+            }
+        };
+        let middle = bits(0, 0);
         // The other formats have a clear depth that looks the same.
-        (bits != NOTHING || one.texel != Texel::Float).then(|| one.spot.sample(one.texel.value(bits)))
+        let written = one.texel != Texel::Float || middle != NOTHING;
+        let step = one.spot.net().step as usize;
+        let value = |bits| one.texel.value(bits);
+        written.then(|| one.spot.sample(value(middle), |column, row| value(bits(Self::row(row), column * step))))
     }
 }

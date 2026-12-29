@@ -1,5 +1,6 @@
 //! What the host (Impulse) and the DLL in a game share: a block of named memory and the names of the rest.
 
+mod aim;
 mod input;
 mod layer;
 mod layout;
@@ -11,6 +12,7 @@ mod world;
 
 use std::sync::atomic::{AtomicU32, AtomicU64};
 
+pub use aim::{Aim, Aiming};
 pub use input::Input;
 pub use layer::{Layer, LayerState, Picture};
 pub use layout::{Layout, LayoutCopy, MAX_REGIONS, Region};
@@ -117,9 +119,10 @@ pub struct Block {
 pub struct Extended {
     pub block: Block,
     pub picks: Picks,
+    pub aiming: Aiming,
 }
 
-const _: () = assert!(std::mem::offset_of!(Extended, picks) == 72_152 && size_of::<Extended>() == 72_440);
+const _: () = assert!(std::mem::offset_of!(Extended, picks) == 72_152 && size_of::<Extended>() == 72_656);
 
 impl Block {
     /// Bit 31 offered a shorter experimental mailbox without the miss note.

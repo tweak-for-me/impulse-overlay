@@ -10,6 +10,8 @@ pub struct Depth {
     z: Axis,
     z_at_eye: f64,
     origin: Axis,
+    /// Right, up and forward: of a place to the picture, and back.
+    axes: [Vec3; 3],
     rays: [Axis; 3],
     flip: bool,
 }
@@ -50,7 +52,7 @@ impl Depth {
         if !parallel || !(z_at_eye > 0. && a <= epsilon || z_at_eye < 0. && a >= 1. - epsilon) {
             return None;
         }
-        Some(Self { z: depth, z_at_eye, origin, rays, flip })
+        Some(Self { z: depth, z_at_eye, origin, axes: [0, 1, 3].map(|i| super::axis(clip.part(i))), rays, flip })
     }
 
     /// It grows towards the camera.
@@ -64,13 +66,46 @@ impl Depth {
         if !(sample > 0. && sample < 1. && uv.iter().all(|v| (0.0..=1.0).contains(v))) {
             return None;
         }
-        let [x, y] = uv.map(|v| 2. * f64::from(v) - 1.);
-        let direction = self.rays.map(|row| dot(row, [x, y * f64::from(vertical(self.flip)), 1.]));
-        let w = self.z_at_eye / (f64::from(sample) - dot(self.z, direction));
+        let (direction, w) = (self.ray(uv), 1. / self.nearness(uv, sample));
         if !w.is_finite() || w <= 1e-3 {
             return None;
         }
         let point = [0, 1, 2].map(|i| (self.origin[i] + w * direction[i]) as f32);
         point.iter().all(|v| v.is_finite()).then_some(point)
+    }
+
+    /// One over how deep the surface under `uv` lies: it changes evenly across the picture of a flat one. 0: nothing is there.
+    pub fn near(&self, uv: [f32; 2], sample: f32) -> f32 {
+        if sample > 0. && sample < 1. { self.nearness(uv, sample).max(0.) as f32 } else { 0. }
+    }
+
+    /// The way from its camera that goes through `uv`, one deep.
+    pub fn way(&self, uv: [f32; 2]) -> Vec3 {
+        self.ray(uv).map(|v| v as f32)
+    }
+
+    /// From its camera to a point of the world.
+    pub fn to(&self, point: Vec3) -> Vec3 {
+        [0, 1, 2].map(|i| (f64::from(point[i]) - self.origin[i]) as f32)
+    }
+
+    /// Where a way from its camera meets the picture, and how deep it ends.
+    pub fn along(&self, way: Vec3) -> Option<([f32; 2], f32)> {
+        let [x, y, w] = self.axes.map(|axis| dot(axis.map(f64::from), way.map(f64::from)));
+        (w > 1e-6).then(|| ([(1. + x / w) / 2., (1. + y / w * f64::from(vertical(self.flip))) / 2.].map(|v| v as f32), w as f32))
+    }
+
+    /// How much of the picture a unit across it takes, one deep.
+    pub fn unit(&self) -> [f32; 2] {
+        [0, 1].map(|i| super::length(self.axes[i]) / 2.)
+    }
+
+    fn nearness(&self, uv: [f32; 2], sample: f32) -> f64 {
+        (f64::from(sample) - dot(self.z, self.ray(uv))) / self.z_at_eye
+    }
+
+    fn ray(&self, uv: [f32; 2]) -> Axis {
+        let [x, y] = uv.map(|v| 2. * f64::from(v) - 1.);
+        self.rays.map(|row| dot(row, [x, y * f64::from(vertical(self.flip)), 1.]))
     }
 }

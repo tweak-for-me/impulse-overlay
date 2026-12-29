@@ -16,6 +16,8 @@ mod turns;
 pub mod vulkan;
 
 pub use frame::{Frame, Source, Target};
+#[cfg(feature = "depth")]
+pub use quad::{DIGITS, DOTS};
 pub use renderer::{Home, Renderer};
 #[cfg(feature = "world")]
 pub use scene::ATLAS;

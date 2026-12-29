@@ -22,7 +22,7 @@ use windows::{
     core::{HSTRING, Owned, PCWSTR},
 };
 
-use crate::{Api, Error, Host, InputEvent, Result, WorldCopy};
+use crate::{Aim, Api, Error, Host, InputEvent, Result, WorldCopy};
 
 pub(crate) struct Session {
     block: NonNull<Extended>,
@@ -265,14 +265,30 @@ impl Host {
     /// Asks for the point of the world under a pixel of the frame, from the top left. A new question replaces the one before.
     /// `show` must have given the camera, with no lag.
     pub fn pick(&self, [x, y]: [u32; 2]) -> Result<()> {
-        let frame = self.game()?.ok_or("no frame")?;
-        if !matches!(frame.api, Api::D3D11 | Api::D3D12 | Api::Vulkan) || self.session.block().features.load(Relaxed) & Block::DEPTH == 0 {
-            return Err(Error::Unsupported("picking needs D3D11, D3D12 or Vulkan and overlay-dll built with depth".into()).into());
-        }
+        let frame = self.deep()?;
         if x >= frame.width || y >= frame.height {
             return Err("pixel outside the frame".into());
         }
         self.session.shared().picks.ask([x.try_into()?, y.try_into()?]).ok_or_else(|| "no more pick numbers".into())
+    }
+
+    /// Shows a ring that lies on what a pixel of the frame shows, until `None`: where `pick` finds a point, it lies there. It needs the
+    /// same, and parts of the atlas.
+    pub fn aim(&self, aim: Option<Aim>) -> Result<()> {
+        if aim.is_some() {
+            self.deep()?;
+        }
+        self.session.shared().aiming.write(aim);
+        Ok(())
+    }
+
+    /// The frame, when the DLL can read its depth.
+    fn deep(&self) -> Result<Game> {
+        let frame = self.game()?.ok_or("no frame")?;
+        if !matches!(frame.api, Api::D3D11 | Api::D3D12 | Api::Vulkan) || self.session.block().features.load(Relaxed) & Block::DEPTH == 0 {
+            return Err(Error::Unsupported("picking needs D3D11, D3D12 or Vulkan and overlay-dll built with depth".into()).into());
+        }
+        Ok(frame)
     }
 
     /// The latest request's result, or `None` until answered. A paused game may not present again.
@@ -286,7 +302,18 @@ impl Host {
 
     pub fn take_devices(&self, take: bool, pads: bool) -> Result<()> {
         let flags = protocol::Input::KEYS | if pads { protocol::Input::PADS } else { 0 };
-        self.session.block().input.wanted.store(if take { flags } else { 0 }, Release);
+        self.want(|wanted| protocol::Input::hiding(if take { flags } else { 0 }, protocol::Input::hidden(wanted)))
+    }
+
+    /// Keeps a mouse button, by its virtual key, out of the game's raw input until 0: a low-level hook of the host's, which takes its
+    /// messages, cannot.
+    pub fn hide_button(&self, button: u8) -> Result<()> {
+        self.want(|wanted| protocol::Input::hiding(wanted, button))
+    }
+
+    fn want(&self, wish: impl Fn(u32) -> u32) -> Result<()> {
+        let wanted = &self.session.block().input.wanted;
+        wanted.store(wish(wanted.load(Relaxed)), Release);
         self.session.wake()
     }
 

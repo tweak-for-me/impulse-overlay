@@ -130,6 +130,37 @@ impl Clip {
         let [x, y] = self.project(point)?;
         Some([(1. + x) * 0.5, (1. + vertical(flip) * y) * 0.5])
     }
+
+    /// The way from the camera that goes through `uv` of the screen, one deep. As exact far from the world's origin as near it.
+    pub fn way(&self, uv: [f32; 2], flip: bool) -> Vec3 {
+        let [right, up, forward] = self.axes();
+        let [x, y] = uv.map(|v| 2. * v - 1.);
+        let (x, y) = (x / dot(right, right), y * vertical(flip) / dot(up, up));
+        [0, 1, 2].map(|i| forward[i] + x * right[i] + y * up[i])
+    }
+
+    /// Where a way from the camera meets the screen, as `screen`.
+    pub fn along(&self, way: Vec3, flip: bool) -> Option<[f32; 2]> {
+        let [x, y, w] = self.axes().map(|axis| dot(axis, way));
+        (w > 1e-3).then(|| [(1. + x / w) * 0.5, (1. + vertical(flip) * y / w) * 0.5])
+    }
+
+    /// Where the camera is.
+    pub fn eye(&self) -> Vec3 {
+        let (x, y, w) = (self.part(0), self.part(1), self.part(3));
+        let (a, b) = (x[3] / dot(axis(x), axis(x)), y[3] / dot(axis(y), axis(y)));
+        [0, 1, 2].map(|i| -(a * x[i] + b * y[i] + w[3] * w[i]))
+    }
+
+    /// Half of the picture's height, one deep.
+    pub fn tall(&self) -> f32 {
+        1. / length(axis(self.part(1)))
+    }
+
+    /// Right and up by the lens, and forward. Square to each other in a `Camera`'s.
+    fn axes(&self) -> [Vec3; 3] {
+        [0, 1, 3].map(|i| axis(self.part(i)))
+    }
 }
 
 fn vertical(flip: bool) -> f32 {
@@ -148,11 +179,8 @@ impl Camera {
             _ => first,
         };
         let clip = raw.stabilized();
-        let (x, y, w) = (clip.part(0), clip.part(1), clip.part(3));
-        let forward = axis(w);
-        let (a, b) = (x[3] / dot(axis(x), axis(x)), y[3] / dot(axis(y), axis(y)));
-        let at = [0, 1, 2].map(|i| -(a * x[i] + b * y[i] + w[3] * forward[i]));
-        Some(Self { clip, forward, at: (length(at) > 1e-2).then_some(at), up: axis(y) })
+        let (at, [_, up, forward]) = (clip.eye(), clip.axes());
+        Some(Self { clip, forward, at: (length(at) > 1e-2).then_some(at), up })
     }
 
     /// The screen's right in the world, a unit long.

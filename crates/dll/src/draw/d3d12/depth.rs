@@ -176,7 +176,6 @@ impl Picker {
             return None;
         }
         let spot = self.click.spot(size, samples)?;
-        let [x, y] = spot.texel.map(u64::from);
         let texel = match desc.Format {
             DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_D16_UNORM => Texel::Unorm16,
             DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_D24_UNORM_S8_UINT => Texel::Unorm24,
@@ -190,7 +189,7 @@ impl Picker {
         // SAFETY: the outputs are ours.
         unsafe { self.device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut layout), None, None, Some(&mut bytes)) };
         let whole = self.whole(bytes).ok()?;
-        let from = layout.Offset + y * u64::from(layout.Footprint.RowPitch) + x * texel.bytes();
+        let from = |[x, y]: [u32; 2]| layout.Offset + u64::from(y) * u64::from(layout.Footprint.RowPitch) + u64::from(x) * texel.bytes();
         // A buffer is a copy's target by itself at the beginning of a list.
         let (target, source) = (D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
         // SAFETY: live objects of one device, in the states the list has them in, and back.
@@ -201,7 +200,9 @@ impl Picker {
             let depth = D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 };
             list.CopyTextureRegion(&to, 0, 0, 0, &location(texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, depth), None);
             list.ResourceBarrier(&[transition(&whole, target, source)]);
-            list.CopyBufferRegion(&self.read, at, &whole, from, texel.bytes());
+            for (word, texel_at, count) in Written::copies(spot) {
+                list.CopyBufferRegion(&self.read, at + word as u64 * 4, &whole, from(texel_at), u64::from(count) * texel.bytes());
+            }
             list.ResourceBarrier(&[transition(&whole, source, target)]);
             turn(true);
         }

@@ -49,8 +49,8 @@ fn a_smaller_scene_is_read_where_the_click_is() {
         assert_eq!(texel(size, samples), None);
     }
     assert_eq!(click.why(), "no depth of a 1920x1080 screen, seen: 1024x1024x4 240x135x1");
-    let sample = click.spot([1114, 626], 1).map(|spot| spot.sample(0.5));
-    assert_eq!(sample, Some(Sample { value: 0.5, uv: [1113.5 / 1114., 0.5 + 0.5 / 626.] }));
+    let sample = click.spot([1114, 626], 1).map(|spot| spot.sample(0.5, |_, _| 0.));
+    assert_eq!(sample.map(|sample| (sample.at, sample.depth)), Some(([1113.5 / 1114., 0.5 + 0.5 / 626.], 0.5)));
     assert!(Click::new([1280, 720], [1500, 0]).is_none());
 }
 
@@ -149,7 +149,7 @@ fn the_scene_is_the_largest_then_the_most_written() {
             written.next(at);
             let mut put = |texture, size, depth: f32| {
                 let place = written.place(texture, size, Spot { size, texel: [0, 0] }, Texel::Float);
-                place.map(|place| at.add(place).write(depth.to_bits()))
+                place.map(|place| (place..place + Written::ROOM).for_each(|place| at.add(place).write(depth.to_bits())))
             };
             (0..3).for_each(|_| _ = put(1, [960, 540], 1.));
             (0..1).for_each(|_| _ = put(2, [1920, 1080], 2.));
@@ -157,13 +157,14 @@ fn the_scene_is_the_largest_then_the_most_written() {
             (4..40).for_each(|texture| _ = put(texture, [1, 1], 4.));
             assert_eq!(put(40, [1, 1], 4.), None);
             assert_eq!(written.choose(&click), None);
-            assert_eq!(written.scene(at).map(|sample| sample.value), Some(3.));
+            assert_eq!(written.scene(at).map(|sample| (sample.depth, sample.net)), Some((3., vec![3.; SIDE * SIDE])));
         }
         // Both clicks have their own places.
-        assert_eq!(places.iter().filter(|&&bits| bits == 3f32.to_bits()).count(), 2);
+        assert_eq!(places.iter().filter(|&&bits| bits == 3f32.to_bits()).count(), 2 * Written::ROOM);
         written.next(at);
+        assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), Some(3 * Written::TURN));
         assert!(written.choose(&click).is_some());
-        assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), Some(3 * Written::MOST));
+        assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), None, "the frame has ended");
         assert_eq!(written.scene(at), None);
     }
 }

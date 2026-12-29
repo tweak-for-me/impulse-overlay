@@ -77,7 +77,11 @@ fn a_texel_of_the_scene_comes_out_of_the_games_own_list() -> Result<()> {
                 assert!(since.elapsed() < Duration::from_secs(5));
                 std::thread::yield_now();
             };
-            assert!((sample.value - 0.4).abs() < 0.00002, "{format:?}: {sample:?}");
+            assert!((sample.depth - 0.4).abs() < 0.00002, "{format:?}: {sample:?}");
+            // The square one texel wide is in the net as well.
+            let [column, row] = [0, 1].map(|i| ((sample.at[i] - sample.corner[i]) / sample.step[i]).round() as usize);
+            let other = (0..sample.net.len()).filter(|&at| (sample.net[at] - 0.4).abs() > 0.00002).count();
+            assert!(sample.net[row * sample.sides[0] + column] == sample.depth && other == sample.net.len() - 1, "{format:?}: {other}");
             assert!(picker.click.why().ends_with("seen: 16x16x1"));
         }
     }

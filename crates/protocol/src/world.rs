@@ -94,17 +94,25 @@ impl World {
 
 impl Mark {
     fn words(&self) -> [u32; WORDS] {
-        let pair = |[a, b]: [u16; 2]| u32::from(a) | u32::from(b) << 16;
         let [x, y, z] = self.at.map(f32::to_bits);
         let [low, high] = [self.from as u32, (self.from >> 32) as u32];
-        [x, y, z, low, high, pair(self.sprite.corner), pair(self.sprite.size), pair(self.sprite.anchor.map(|at| at as u16))]
+        let [corner, size, anchor] = sprite_words(self.sprite);
+        [x, y, z, low, high, corner, size, anchor]
     }
 
     fn of([x, y, z, low, high, corner, size, anchor]: [u32; WORDS]) -> Self {
-        let pair = |word: u32| [word as u16, (word >> 16) as u16];
-        let sprite = Sprite { corner: pair(corner), size: pair(size), anchor: pair(anchor).map(|at| at as i16) };
-        Self { at: [x, y, z].map(f32::from_bits), from: u64::from(low) | u64::from(high) << 32, sprite }
+        let from = u64::from(low) | u64::from(high) << 32;
+        Self { at: [x, y, z].map(f32::from_bits), from, sprite: sprite_of([corner, size, anchor]) }
     }
+}
+
+pub(crate) fn sprite_words(Sprite { corner, size, anchor }: Sprite) -> [u32; 3] {
+    [corner, size, anchor.map(|at| at as u16)].map(|[a, b]| u32::from(a) | u32::from(b) << 16)
+}
+
+pub(crate) fn sprite_of(words: [u32; 3]) -> Sprite {
+    let [corner, size, anchor] = words.map(|word| [word as u16, (word >> 16) as u16]);
+    Sprite { corner, size, anchor: anchor.map(|at| at as i16) }
 }
 
 #[cfg(test)]

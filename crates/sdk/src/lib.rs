@@ -43,7 +43,7 @@ pub use overlay::{Layer, Overlay};
 pub use overlay_scan::Path;
 pub use picture::{Picture, Pixels, Texture};
 pub use types::{Error, Fence, InputEvent, Rect, Shared, Sprite};
-pub use world::{Mark, Pick, Sight, Start, View, World};
+pub use world::{Aim, Distance, Mark, Pick, Sight, Start, View, World};
 
 #[cfg(not(any(feature = "inside", feature = "over")))]
 compile_error!("overlay-sdk needs one of its features `inside` and `over` to show anything");

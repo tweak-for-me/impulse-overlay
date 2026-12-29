@@ -15,13 +15,14 @@ use windows::Win32::{
                 GetFocus, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU,
                 VK_RSHIFT, VK_SHIFT,
             },
-            RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE, RID_HEADER, RIM_TYPEKEYBOARD,
-            RIM_TYPEMOUSE,
+            RAW_INPUT_DATA_COMMAND_FLAGS, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE, RID_HEADER, RID_INPUT,
+            RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
         },
         WindowsAndMessaging::{PostMessageW, RI_KEY_BREAK, RI_KEY_E0, WM_INPUT, WM_KEYUP, WM_SYSKEYUP},
     },
 };
 
+use super::button;
 use crate::{
     error::Result,
     process::{detour::detour, memory},
@@ -175,8 +176,15 @@ unsafe extern "system" fn get_data(
     header: u32,
 ) -> u32 {
     if !ours(handle) || size.is_null() {
-        // SAFETY: the game's own arguments.
-        return GET_DATA.get().map_or(u32::MAX, |original| unsafe { original(handle, command, data, size, header) });
+        let Some(original) = GET_DATA.get() else { return u32::MAX };
+        // SAFETY: the game's own arguments, and a whole packet once Windows says so.
+        return unsafe {
+            let bytes = original(handle, command, data, size, header);
+            if button::hides() && command == RID_INPUT && !data.is_null() && !matches!(bytes, 0 | u32::MAX) {
+                button::sift(data.cast(), HEADER);
+            }
+            bytes
+        };
     }
     let event = event(handle);
     let needed = if command == RID_HEADER { HEADER as u32 } else { event.header.dwSize };

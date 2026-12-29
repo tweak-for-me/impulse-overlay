@@ -82,7 +82,9 @@ fn read(renderer: &mut Renderer) -> Result<f32> {
     let since = Instant::now();
     loop {
         if let Some(sample) = renderer.read_depth()? {
-            return Ok(sample.value);
+            // All of the texture has one depth, and the net is on it.
+            assert!(sample.net.len() >= 48 && sample.net.iter().all(|&value| value == sample.depth), "{sample:?}");
+            return Ok(sample.depth);
         }
         assert!(since.elapsed() < Duration::from_secs(1));
         std::thread::yield_now();

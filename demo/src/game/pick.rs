@@ -14,7 +14,7 @@ use crate::Result;
 /// The texel under its centre has the same centre in a view of `LESS`.
 pub const PIXEL: [u32; 2] = [FIXED.0 * 3 / 4 + 2, FIXED.1 / 4 + 2];
 const LESS: (u32, u32) = (FIXED.0 / 5 * 3, FIXED.1 / 5 * 3);
-const HALF: i32 = 12;
+const HALF: i32 = 28;
 
 pub struct Mode {
     pub name: &'static str,
@@ -29,7 +29,7 @@ pub struct Mode {
     pub(super) corner: bool,
     /// The same with dynamic resolution: the texture is as large as the screen.
     pub(super) dynamic: bool,
-    pub(super) samples: u32,
+    pub samples: u32,
     /// Every other frame is generated: nothing is drawn with depth.
     pub(super) generated: bool,
     /// The camera draws it so, as Unity's does in Direct3D.
@@ -81,10 +81,13 @@ impl Mode {
         if self.dynamic { LESS } else { FIXED }
     }
 
-    /// Around the pixel, in the view.
-    pub(super) fn wall(&self) -> RECT {
+    /// A slope around the pixel, in the view, row after row: how much of the pixel's depth each has.
+    pub(super) fn slope(&self) -> impl Iterator<Item = (RECT, f32)> {
         let (width, height) = self.view();
-        around([PIXEL[0] * width / FIXED.0, PIXEL[1] * height / FIXED.1])
+        let square = around([PIXEL[0] * width / FIXED.0, PIXEL[1] * height / FIXED.1]);
+        (-HALF..=HALF)
+            .zip(square.top..)
+            .map(move |(down, top)| (RECT { top, bottom: top + 1, ..square }, 1. + 2. * down as f32 / height as f32))
     }
 
     pub fn names() -> String {
@@ -132,7 +135,7 @@ impl Walk {
         (self.start.elapsed() < self.time).then_some(&self.camera)
     }
 
-    /// Of a wall across the camera's way, through the point.
+    /// Of the point.
     pub fn depth(&self) -> f32 {
         self.camera[14] / self.ahead
     }

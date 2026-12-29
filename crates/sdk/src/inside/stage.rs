@@ -5,7 +5,7 @@ use std::{mem, sync::Arc};
 use overlay_host::{Host, WorldCopy};
 use types::Error;
 
-use crate::{Event, Mark, Pick, Pixels, Result, Sight, desk::Scene, world::Lens};
+use crate::{Aim, Distance, Event, Mark, Pick, Pixels, Result, Sight, desk::Scene, world::Lens};
 
 #[derive(Default)]
 pub struct Stage {
@@ -13,6 +13,7 @@ pub struct Stage {
     atlas: Option<Arc<Pixels>>,
     lens: Option<Lens>,
     marks: Arc<[Mark]>,
+    aim: Option<Aim>,
     markless: bool,
     asked: u32,
     /// Not answered yet.
@@ -40,6 +41,17 @@ impl Stage {
                 Err(error) => return Err(error.into()),
             }
             (self.lens, self.marks) = (scene.lens, marks);
+        }
+        let aim = scene.aim.filter(|_| scene.atlas.is_some());
+        if self.aim != aim {
+            match host.aim(aim.map(aimed)).map_err(Error::from) {
+                Ok(()) => {
+                    host.hide_button(aim.map_or(0, |aim| aim.button))?;
+                    self.aim = aim;
+                }
+                Err(Error::Unsupported(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         if let Some((count, at)) = scene.pick.filter(|(count, _)| *count != self.asked) {
             self.asked = count;
@@ -70,6 +82,14 @@ fn copy(lens: Option<Lens>, marks: &[Mark]) -> WorldCopy {
     let (matrix, flip) = lens.map_or((0, false), |lens| (lens.matrix as u64, lens.flip));
     let marks = marks.iter().map(|&Mark { at, sprite }| overlay_host::Mark { at, from: 0, sprite }).collect();
     WorldCopy { matrix, flip, marks, ..Default::default() }
+}
+
+fn aimed(Aim { at, edge, line, middle, distance, reach, .. }: Aim) -> overlay_host::Aim {
+    let (at, dots) = (at.map(|at| at.min(u16::MAX.into()) as u16), [edge, line, middle]);
+    match distance {
+        Some(Distance { ends, digits, from, scale }) => overlay_host::Aim { at, dots, ends, digits, from, scale, reach },
+        None => overlay_host::Aim { at, dots, reach, ..Default::default() },
+    }
 }
 
 fn answer(pick: overlay_host::Pick) -> Pick {

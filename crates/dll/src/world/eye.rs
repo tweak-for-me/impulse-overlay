@@ -43,13 +43,13 @@ impl Eye {
         camera::Depth::of(&raw, aspect, world.flip)
     }
 
-    /// Once per frame. Only the display projection may come from a previous frame.
-    pub fn see(&mut self, world: &WorldCopy, aspect: f32) -> Option<Clip> {
+    /// Once per frame. Only the display projection may come from a previous frame. `any`: there is something to show by it.
+    pub fn see(&mut self, world: &WorldCopy, aspect: f32, any: bool) -> Option<Clip> {
         self.raw = None;
         if self.matrix != world.matrix {
             *self = Self { matrix: world.matrix, ..Default::default() };
         }
-        if world.matrix == 0 || world.marks.is_empty() {
+        if world.matrix == 0 || !any {
             return None;
         }
         let lag = world.lag as usize;

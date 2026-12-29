@@ -9,7 +9,7 @@ use std::{
 use overlay_scan::Memory;
 use types::Rect;
 
-use crate::{Cursor, Event, Mark, Picture, Pixels, world::Lens};
+use crate::{Aim, Cursor, Event, Mark, Picture, Pixels, world::Lens};
 
 /// Back to front: the app's order, then the older first.
 pub type Key = (i32, u32);
@@ -46,6 +46,7 @@ pub struct Scene {
     pub lens: Option<Lens>,
     pub atlas: Option<Arc<Pixels>>,
     pub marks: Arc<[Mark]>,
+    pub aim: Option<Aim>,
     /// With its number.
     pub pick: Option<(u32, [u32; 2])>,
 }

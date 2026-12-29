@@ -12,8 +12,12 @@ pub static PIXEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ps_5_0.dxbc"
 pub static VERTEX_10: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vs_4_0.dxbc"));
 pub static PIXEL_10: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ps_4_0.dxbc"));
 
-/// The host's UI and every mark.
-pub const MAX_QUADS: usize = MAX_MARKS + MAX_REGIONS;
+/// Of an aim's ring, twice: its edge below and the line over it.
+pub const DOTS: usize = 72;
+/// Of how far it is.
+pub const DIGITS: usize = 6;
+/// The host's UI, every mark and an aim: its ring, the dot in the middle and the number on its plate.
+pub const MAX_QUADS: usize = MAX_MARKS + MAX_REGIONS + 2 * DOTS + 1 + DIGITS + 2;
 
 /// As the shader takes it.
 #[repr(C)]

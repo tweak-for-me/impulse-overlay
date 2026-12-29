@@ -50,7 +50,7 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
     WINDOW.store(0, Ordering::Release);
     let features = if cfg!(feature = "world") { Block::WORLD } else { 0 };
     #[cfg(feature = "depth")]
-    let features = features | if link.picks().is_some() { Block::DEPTH } else { 0 };
+    let features = features | if link.extended().is_some() { Block::DEPTH } else { 0 };
     link.block().features.store(features, Ordering::Relaxed);
     link.block().header.status.store(Status::Hooked as u32, Ordering::Release);
     *OVERLAY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Overlay {
@@ -179,15 +179,17 @@ impl Overlay {
         let Some(api) = Api::from_id(block.api.load(Ordering::Relaxed)) else { return Ok(false) };
         let size = [frame.width as f32, frame.height as f32];
         self.scene.clear(block);
+        #[cfg(feature = "depth")]
+        let extended = self.link.extended();
+        #[cfg(feature = "depth")]
+        if let Some(extended) = extended {
+            self.world.aim(&extended.aiming, [frame.width, frame.height]);
+        }
         // Marks below, the UI above.
         #[cfg(feature = "world")]
         self.world.show(block, api, size, &mut self.scene);
         #[cfg(feature = "depth")]
-        if let Some(picks) = self.link.picks()
-            && let Some(request) = picks.pending()
-            && let Some(result) = self.world.pick(block, request, frame, target, renderer)
-        {
-            picks.answer(request, result);
+        if extended.is_some_and(|extended| self.world.look(extended, frame, target, renderer)) {
             self.link.tell();
         }
         if !input::silent() {

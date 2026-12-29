@@ -1,5 +1,6 @@
 //! The game's input while the host has it.
 
+mod button;
 mod cursor;
 mod direct;
 mod ime;
@@ -114,6 +115,13 @@ pub fn serve(link: &Arc<Link>, attach: &Attach, window: impl Fn() -> isize, idle
         // With no frames caught, as when frame generation takes them another way, the user sees nothing to use.
         let wanted = request & protocol::Input::KEYS != 0 && shown.elapsed() <= SILENCE;
         let silent = wanted && heard.elapsed() > SILENCE;
+        let hidden = protocol::Input::hidden(request);
+        if hidden != 0
+            && let Err(error) = install()
+        {
+            link.block().header.note.write(&format!("a button to hide: {error}"));
+        }
+        button::hide(hidden);
         SILENT.store(silent, Relaxed);
         if let Err(error) = pads::follow(wanted && !silent && request & protocol::Input::PADS != 0) {
             link.block().header.note.write(&format!("controllers: {error}"));
@@ -129,6 +137,7 @@ pub fn serve(link: &Arc<Link>, attach: &Attach, window: impl Fn() -> isize, idle
         }
     }
     close(link);
+    button::hide(0);
     let _ = pads::follow(false);
     SILENT.store(false, Relaxed);
 }

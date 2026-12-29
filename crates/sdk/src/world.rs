@@ -37,6 +37,34 @@ pub struct Mark {
     pub sprite: Sprite,
 }
 
+/// A ring over a pixel of the game's frame that lies on what is there: on the ground, up a wall. None in the sky.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    pub at: [u32; 2],
+    /// Parts of the atlas. The ring is of its dots, those of the edge below those of the line.
+    pub edge: Sprite,
+    pub line: Sprite,
+    pub middle: Sprite,
+    pub distance: Option<Distance>,
+    /// Farther from the camera than this, in the game's units, nothing is shown, as in the sky.
+    pub reach: f32,
+    /// The mouse button that means "there", by its virtual key, 0 for none. The game's raw input does not tell of it meanwhile, which a
+    /// low-level hook cannot do.
+    pub button: u8,
+}
+
+/// How far the place under an aim is, right of its ring.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Distance {
+    /// Where its plate starts and ends.
+    pub ends: [Sprite; 2],
+    /// From 0.
+    pub digits: [Sprite; 10],
+    /// From where in the game's world, and what a unit along each of its axes counts: 0 for the one that is up tells it along the ground.
+    pub from: [f32; 3],
+    pub scale: [f32; 3],
+}
+
 /// How the search for the game's camera goes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sight {
@@ -145,6 +173,11 @@ impl World {
     /// Asks for the point under a pixel of the game's frame: `Event::Picked` answers, unless another question comes before.
     pub fn pick(&self, at: [u32; 2]) {
         self.0.desk.pick(self.0.id, at);
+    }
+
+    /// Shows where a mark would go, until `None`. Only where `pick` finds a point.
+    pub fn aim(&self, aim: Option<Aim>) {
+        self.0.desk.scene(self.0.id, |scene| scene.aim = aim);
     }
 
     /// Read on this thread, in about a microsecond. `None` while the camera is looked for.

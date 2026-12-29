@@ -90,12 +90,14 @@ fn a_pick_needs_a_dll_and_an_api_with_depth() -> Result<()> {
     assert!(host.pick([640, 0]).is_err());
     assert!(host.pick([0, 480]).is_err());
     host.pick([639, 479])?;
+    host.aim(Some(crate::Aim::default()))?;
     assert!(host.picked().is_none());
     ready(&host, Api::Vulkan, 0);
     host.pick([0, 0])?;
     ready(&host, Api::OpenGl, 0);
     assert!(host.pick([0, 0]).is_err());
-    Ok(())
+    assert!(host.aim(Some(crate::Aim::default())).is_err());
+    host.aim(None)
 }
 
 #[test]

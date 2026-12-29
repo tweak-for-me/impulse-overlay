@@ -20,7 +20,7 @@ use windows::{
     core::BOOL,
 };
 
-use super::{TAKEN, release};
+use super::{TAKEN, button, release};
 use crate::{
     error::Result,
     process::{detour::detour, memory},
@@ -80,11 +80,20 @@ pub fn pending(message: &MSG, removed: bool) -> bool {
 
 unsafe extern "system" fn buffered(data: *mut RAWINPUT, size: *mut u32, header: u32) -> u32 {
     let Some(original) = BUFFERED.get() else { return u32::MAX };
-    let taken = TAKEN.load(std::sync::atomic::Ordering::Acquire) && header == size_of::<RAWINPUTHEADER>() as u32;
-    let capacity = (taken && !data.is_null()).then(|| memory::read_u32(size as usize)).flatten();
+    let ours = header == size_of::<RAWINPUTHEADER>() as u32;
+    let taken = ours && TAKEN.load(std::sync::atomic::Ordering::Acquire);
+    let hides = ours && button::hides();
+    let capacity = ((taken || hides) && !data.is_null()).then(|| memory::read_u32(size as usize)).flatten();
     // SAFETY: let Windows drain the queue and validate the buffer first.
     let count = unsafe { original(data, size, header) };
-    if !taken || count == u32::MAX || size.is_null() {
+    if count == u32::MAX || size.is_null() {
+        return count;
+    }
+    if !taken {
+        for (at, ..) in packets(data.cast(), capacity.unwrap_or(0) as usize, count) {
+            // SAFETY: a whole packet of the read.
+            unsafe { button::sift(data.byte_add(at).cast(), release::BUFFERED_HEADER) };
+        }
         return count;
     }
     // SAFETY: leave room for unrelated HID first. An empty read can supply synthetic releases.
@@ -105,17 +114,23 @@ unsafe extern "system" fn buffered(data: *mut RAWINPUT, size: *mut u32, header: 
     count
 }
 
+/// Of a buffered read: where each packet begins, its kind and its bytes.
+fn packets(data: *const u8, capacity: usize, count: u32) -> impl Iterator<Item = (usize, u32, usize)> {
+    let mut next = 0;
+    (0..count).map_while(move |_| {
+        let at = next;
+        let [kind, bytes] = memory::pair(data as usize + at)?;
+        let bytes = bytes as usize;
+        // As between the packets for 64-bit code, see `BUFFERED_HEADER`.
+        next += bytes.next_multiple_of(8);
+        (bytes >= release::BUFFERED_HEADER && at + bytes <= capacity).then_some((at, kind, bytes))
+    })
+}
+
 /// Keep HID packets in a mixed read: how many, and the bytes they take.
 unsafe fn keep_devices(data: *mut u8, capacity: usize, count: u32) -> (u32, usize) {
-    let (mut from, mut to, mut kept) = (0, 0, 0);
-    for _ in 0..count {
-        let Some([kind, bytes]) = memory::pair(data as usize + from) else { break };
-        let bytes = bytes as usize;
-        if bytes < release::BUFFERED_HEADER || from + bytes > capacity {
-            break;
-        }
-        // As between the packets for 64-bit code, see `BUFFERED_HEADER`.
-        let stride = bytes.next_multiple_of(8);
+    let (mut to, mut kept) = (0, 0);
+    for (from, kind, bytes) in packets(data, capacity, count) {
         if !suppressed(kind) {
             if from != to {
                 let mut scratch = [0; 1024];
@@ -128,10 +143,9 @@ unsafe fn keep_devices(data: *mut u8, capacity: usize, count: u32) -> (u32, usiz
                     unsafe { data.add(to + offset).copy_from_nonoverlapping(scratch.as_ptr(), n) };
                 }
             }
-            to += stride;
+            to += bytes.next_multiple_of(8);
             kept += 1;
         }
-        from += stride;
     }
     (kept, to)
 }

@@ -87,9 +87,9 @@ impl Link {
     }
 
     #[cfg(feature = "depth")]
-    pub fn picks(&self) -> Option<&protocol::Picks> {
+    pub fn extended(&self) -> Option<&protocol::Extended> {
         // SAFETY: both the mapped extent and the host offer were checked before acknowledging the extension.
-        self.extended.then(|| unsafe { &(*self.block.cast::<protocol::Extended>()).picks })
+        self.extended.then(|| unsafe { &*self.block.cast::<protocol::Extended>() })
     }
 
     pub fn fail(&self, why: &str) {

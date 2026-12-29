@@ -3,7 +3,7 @@
 
 mod hooks;
 
-use std::{slice::from_ref, sync::Arc};
+use std::sync::Arc;
 
 use ash::{
     Device,
@@ -107,7 +107,9 @@ impl Picker {
             made.read = device.create_buffer(&desc, None).map_err(error)?;
             let needs = device.get_buffer_memory_requirements(made.read);
             let mapped = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-            let kind = gpu.memory_type(needs.memory_type_bits, mapped)?;
+            // Read from another it takes a hundred times longer.
+            let cached = gpu.memory_type(needs.memory_type_bits, mapped | vk::MemoryPropertyFlags::HOST_CACHED);
+            let kind = cached.or_else(|_| gpu.memory_type(needs.memory_type_bits, mapped))?;
             let desc = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind);
             made.memory = device.allocate_memory(&desc, None).map_err(error)?;
             device.bind_buffer_memory(made.read, made.memory, 0).map_err(error)?;
@@ -146,7 +148,6 @@ impl Picker {
         }
         let (size, texel) = self.shape(image, part.aspect_mask.contains(vk::ImageAspectFlags::STENCIL))?;
         let spot = self.click.spot(size, 1)?;
-        let [x, y] = spot.texel.map(|v| v as i32);
         let at = self.written.place(image.as_raw(), size, spot, texel)? as u64 * 4;
         let source = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
         let (read, write) = (vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::TRANSFER_WRITE);
@@ -162,21 +163,24 @@ impl Picker {
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         };
-        // The same image may come again: its last texel counts.
+        // The same image may come again: its last texels count.
         let ours = |after| vk::MemoryBarrier::default().src_access_mask(write).dst_access_mask(after);
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::DEPTH).layer_count(1);
-        let region = vk::BufferImageCopy::default()
-            .buffer_offset(at)
-            .image_subresource(layers)
-            .image_offset(vk::Offset3D { x, y, z: 0 })
-            .image_extent(vk::Extent3D { width: 1, height: 1, depth: 1 });
+        let region = |(word, [x, y], width): (usize, [u32; 2], u32)| {
+            vk::BufferImageCopy::default()
+                .buffer_offset(at + word as u64 * 4)
+                .image_subresource(layers)
+                .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
+                .image_extent(vk::Extent3D { width, height: 1, depth: 1 })
+        };
+        let regions: Vec<_> = Written::copies(spot).map(region).collect();
         let (all, copy, host) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST);
         let none = vk::DependencyFlags::empty();
         let (before, after) = (turn(now, source, any, read), turn(source, now, read, any));
         // SAFETY: the game's list, outside a render pass as its own barrier was, and live objects of its device.
         unsafe {
             self.device.cmd_pipeline_barrier(list, all, copy, none, &[ours(write)], &[], &[before]);
-            self.device.cmd_copy_image_to_buffer(list, image, source, self.read, from_ref(&region));
+            self.device.cmd_copy_image_to_buffer(list, image, source, self.read, &regions);
             self.device.cmd_pipeline_barrier(list, copy, all | host, none, &[ours(vk::AccessFlags::HOST_READ)], &[], &[after]);
         }
         Some(())

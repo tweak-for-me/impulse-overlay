@@ -16,7 +16,7 @@ use windows::{
 
 use super::{Locked, Renderer};
 use crate::{
-    draw::depth::{Click, Sample, Slot, Spot},
+    draw::depth::{Click, Net, SIDE, Sample, Slot, Spot},
     error::{Error, Result},
 };
 
@@ -42,6 +42,8 @@ pub struct Picker {
     click: Click,
     seen: Vec<Seen>,
     best: Best,
+    /// Its frame is the one under way: later ones would write over it, and hold the game's textures for nobody.
+    open: bool,
 }
 
 /// What the sample is of.
@@ -75,7 +77,7 @@ impl Renderer {
             _ => Picker::new(self)?,
         };
         let click = click.after(std::mem::take(&mut picker.click));
-        *slot = Some(Picker { click, best: Best::default(), seen: Vec::new(), ..picker });
+        *slot = Some(Picker { click, best: Best::default(), seen: Vec::new(), open: true, ..picker });
         Ok(true)
     }
 
@@ -83,6 +85,7 @@ impl Renderer {
     pub fn close_depth(&mut self) -> Result<Option<String>> {
         let mut slot = PICKER.try_get().ok_or_else(Error::empty)?;
         let picker = slot.as_mut().ok_or_else(Error::empty)?;
+        picker.open = false;
         // What the game never cleared is still whole.
         for one in std::mem::take(&mut picker.seen) {
             picker.offer(&one.texture, &one.view, one.binds);
@@ -135,7 +138,7 @@ impl Picker {
         }
     }
 
-    /// Its size and where, once the texel is on the way. The last one sent is the one read.
+    /// Its size and where, once the texels are on the way. The last one sent is the one read.
     fn submit(&mut self, texture: &ID3D11Texture2D, view: &ID3D11DepthStencilView) -> Result<Option<([u32; 2], Spot)>> {
         let (mut shape, mut desc) = (D3D11_DEPTH_STENCIL_VIEW_DESC::default(), D3D11_TEXTURE2D_DESC::default());
         // SAFETY: the caller keeps both alive.
@@ -185,13 +188,14 @@ impl Picker {
             if let Some(copy) = copy {
                 context.CopySubresourceRegion(&copy, 0, 0, 0, 0, texture, slice * desc.MipLevels, None);
             }
-            let cursor = [spot.texel[0], spot.texel[1], 0, 0];
+            let Net { corner, step, .. } = spot.net();
+            let cursor = [spot.texel, corner, [step, 0], [0; 2]];
             context.UpdateSubresource(&self.cursor, 0, None, cursor.as_ptr().cast(), 0, 0);
             context.CSSetShader(&self.shaders[usize::from(samples > 1)], None);
             context.CSSetConstantBuffers(0, Some(&[Some(self.cursor.clone())]));
             context.CSSetShaderResources(0, Some(&[Some(view)]));
             context.CSSetUnorderedAccessViews(0, 1, Some(&Some(self.write.clone())), None);
-            context.Dispatch(1, 1, 1);
+            context.Dispatch(1, SIDE as u32 + 1, 1);
             context.CSSetShaderResources(0, Some(&[None]));
             context.CSSetUnorderedAccessViews(0, 1, Some(&None), None);
             context.CopyResource(&self.read, &self.output);
@@ -204,24 +208,25 @@ impl Picker {
     /// On later Presents only. Nothing here flushes the game's context.
     fn read(&mut self) -> Result<Option<Sample>> {
         let mut data = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: a successful map owns one R32_FLOAT texel until unmap.
-        let value = unsafe {
+        // SAFETY: a successful map owns the rows of R32_FLOAT texels until unmap.
+        unsafe {
             match self.context.Map(&self.read, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut data)) {
                 Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(None),
                 result => result?,
             }
-            let value = data.pData.cast::<f32>().read_unaligned();
+            let value = |column, row| data.pData.byte_add(row * data.RowPitch as usize).cast::<f32>().add(column).read_unaligned();
+            let sample = self.best.spot.sample(value(0, SIDE), value);
             self.context.Unmap(&self.read, 0);
-            value
-        };
-        Ok(Some(self.best.spot.sample(value)))
+            Ok(Some(sample))
+        }
     }
 
     fn new(renderer: &Renderer) -> Result<Self> {
         let device = &renderer.device;
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: 1,
-            Height: 1,
+            Width: SIDE as u32,
+            // The click's own is below the net.
+            Height: SIDE as u32 + 1,
             ArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_R32_FLOAT,
@@ -231,7 +236,7 @@ impl Picker {
         let output = texture(device, D3D11_TEXTURE2D_DESC { BindFlags: D3D11_BIND_UNORDERED_ACCESS.0 as u32, ..desc })?;
         let read =
             texture(device, D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc })?;
-        let constants = D3D11_BUFFER_DESC { ByteWidth: 16, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+        let constants = D3D11_BUFFER_DESC { ByteWidth: 32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
         let (mut cursor, mut write) = (None, None);
         let shader = |code: &[u8]| {
             let mut shader = None;
@@ -258,6 +263,7 @@ impl Picker {
             click: Click::default(),
             seen: Vec::new(),
             best: Best::default(),
+            open: false,
         })
     }
 

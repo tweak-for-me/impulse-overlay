@@ -139,7 +139,7 @@ fn bound(view: *mut c_void) {
 
 fn note(picker: &mut Picker, view: *mut c_void, clearing: bool) {
     // SAFETY: the game keeps the view alive for its own call. Null borrows nothing.
-    if let Some(view) = unsafe { ID3D11DepthStencilView::from_raw_borrowed(&view) } {
+    if let Some(view) = unsafe { ID3D11DepthStencilView::from_raw_borrowed(&view) }.filter(|_| picker.open) {
         picker.see(view, clearing);
     }
 }

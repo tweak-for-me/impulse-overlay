@@ -110,18 +110,18 @@ pub fn run(window: HWND, mut walk: Walk, mode: &Mode) -> Result<()> {
         (heap, views)
     };
     let newer: Option<ID3D12GraphicsCommandList7> = if mode.newer { Some(game.list.cast()?) } else { None };
-    let area = [mode.wall()];
     let look = |list: &ID3D12GraphicsCommandList, (width, height): (u32, u32)| {
         let view = D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1., ..Default::default() };
         // SAFETY: a live list.
         unsafe { list.RSSetViewports(&[view]) };
     };
+    let slope: Vec<_> = mode.slope().map(|(row, part)| ([row], part)).collect();
     while walk.step().is_some() {
-        let wall = walk.depth();
+        let point = walk.depth();
         game.show(square(), |list| {
             // SAFETY: live objects of one device, each left in the state it began in.
             unsafe {
-                let clear = |view, value, area| list.ClearDepthStencilView(view, D3D12_CLEAR_FLAG_DEPTH, value, 0, area);
+                let clear = |view, value, area: Option<&[_]>| list.ClearDepthStencilView(view, D3D12_CLEAR_FLAG_DEPTH, value, 0, area);
                 for view in [views[1], views[0], views[0]] {
                     list.OMSetRenderTargets(0, None, false, Some(&view));
                     look(list, mode.view());
@@ -129,9 +129,9 @@ pub fn run(window: HWND, mut walk: Walk, mode: &Mode) -> Result<()> {
                 clear(views[1], 0.25, None);
                 show(list, newer.as_ref(), &other);
                 // Twice, as a pass before the main one does.
-                for value in [wall / 2., wall] {
+                for value in [point / 2., point] {
                     clear(views[0], 0., None);
-                    clear(views[0], value, Some(&area));
+                    slope.iter().for_each(|(row, part)| clear(views[0], value * part, Some(row)));
                     show(list, newer.as_ref(), &scene);
                 }
                 clear(views[0], 1., None);

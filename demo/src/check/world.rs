@@ -3,7 +3,7 @@
 use std::{process::Stdio, sync::mpsc::Receiver, time::Duration};
 
 use overlay_scan::Memory;
-use overlay_sdk::{Event, Mark, Path, Pick, Sight, Start, World};
+use overlay_sdk::{Aim, Distance, Event, Mark, Path, Pick, Sight, Sprite, Start, World};
 use windows::Win32::Foundation::HWND;
 
 use super::{
@@ -78,8 +78,45 @@ pub fn pick(mode: &Mode) -> Result<()> {
     })?;
     let off = camera::length([0, 1, 2].map(|i| point[i] - POINT[i]));
     let corner = until(LIMIT, "the sky", || picked(&world, &events, [1, 1]).ok().filter(|pick| *pick == Pick::Sky));
-    println!("world pick {}: {off:.3} off", mode.name);
-    if off > 0.1 { Err(format!("{point:?} is not {POINT:?}").into()) } else { corner.map(drop) }
+    if off > 0.1 {
+        return Err(format!("{point:?} is not {POINT:?}").into());
+    }
+    corner?;
+    aimed(&world, find(&game::title(game.0.id())).ok_or("no window")?)?;
+    println!("world pick {}: {off:.3} off, a ring lies there", mode.name);
+    Ok(())
+}
+
+/// The ring is as wide as it ever is and flat: the slope goes away from the camera. It stays so though the camera jumps every frame.
+fn aimed(world: &World, window: HWND) -> Result<()> {
+    // Of the disc without its rim: a dot lies over the one before.
+    let dot = Sprite { corner: [5; 2], size: [6; 2], anchor: [3; 2] };
+    let distance = Some(Distance { ends: [dot; 2], digits: [dot; 10], from: [0.; 3], scale: [1.; 3] });
+    let aim = |at| world.aim(Some(Aim { at, edge: dot, line: dot, middle: dot, distance, reach: 100., button: 0 }));
+    world.atlas((picture::ATLAS, picture::ATLAS), picture::atlas());
+    aim(PIXEL);
+    let seen = |at: [u32; 2]| {
+        let shot = Shot::take(window).ok()?;
+        let [blue, green, red, _] = picture::DISC_COLOUR;
+        let [x, y] = at.map(|at| at as i32);
+        // The last is the end of the number's plate.
+        Some([(0, 0), (-11, 0), (11, 0), (0, -11), (0, 11), (24, 0)].map(|(left, down)| shot.at(x + left, y + down) == [blue, green, red]))
+    };
+    let lies = Some([true, true, true, false, false, true]);
+    until(Duration::from_secs(3), "a ring", || (seen(PIXEL) == lies).then_some(()))
+        .map_err(|error| format!("{error}: {:?}", seen(PIXEL)))?;
+    let steady = (0..SHOTS).filter(|_| seen(PIXEL) == lies).count();
+    if steady < SHOTS {
+        return Err(format!("the ring lay still in {steady} looks of {SHOTS}: {:?}", seen(PIXEL)).into());
+    }
+    const SKY: [u32; 2] = [200, 400];
+    let nothing = || [PIXEL, SKY].into_iter().all(|at| seen(at) == Some([false; 6])).then_some(());
+    aim(SKY);
+    until(LIMIT, "no ring in the sky", nothing)?;
+    aim(PIXEL);
+    until(LIMIT, "the ring again", || (seen(PIXEL) == lies).then_some(()))?;
+    world.aim(None);
+    until(LIMIT, "no ring without an aim", nothing)
 }
 
 /// In a window over the game: no DLL, and nothing to pick a point with.

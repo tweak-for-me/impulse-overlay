@@ -107,8 +107,8 @@ fn turn(game: &Game, of: Depth, from: vk::ImageLayout, to: vk::ImageLayout) {
     unsafe { game.base.device.cmd_pipeline_barrier(game.list, all, all, none, &[], &[], &[barrier]) };
 }
 
-/// All of it `far`, with a wall in the square.
-fn pass(game: &Game, of: Depth, mode: &Mode, far: f32, wall: Option<f32>) {
+/// All of it `far`, with a slope in the square.
+fn pass(game: &Game, of: Depth, mode: &Mode, far: f32, point: Option<f32>) {
     let newer = mode.newer;
     let [written, _] = layouts(newer);
     let device = &game.base.device;
@@ -125,12 +125,6 @@ fn pass(game: &Game, of: Depth, mode: &Mode, far: f32, wall: Option<f32>) {
     let view = mode.view();
     let view = vk::Viewport { y: view.1 as f32, width: view.0 as f32, height: -(view.1 as f32), max_depth: 1., ..Default::default() };
     let desc = vk::RenderingInfo::default().render_area(area).layer_count(1).depth_attachment(&depth);
-    let at = mode.wall();
-    let square = vk::Rect2D {
-        offset: vk::Offset2D { x: at.left, y: at.top },
-        extent: vk::Extent2D { width: (at.right - at.left) as u32, height: (at.bottom - at.top) as u32 },
-    };
-    let square = vk::ClearRect { rect: square, base_array_layer: 0, layer_count: 1 };
     let far = value(far);
     let whole =
         vk::RenderPassBeginInfo::default().render_pass(of.pass).framebuffer(of.frame).render_area(area).clear_values(from_ref(&far));
@@ -143,9 +137,15 @@ fn pass(game: &Game, of: Depth, mode: &Mode, far: f32, wall: Option<f32>) {
             device.cmd_begin_render_pass(game.list, &whole, vk::SubpassContents::INLINE);
         }
         device.cmd_set_viewport(game.list, 0, from_ref(&view));
-        if let Some(wall) = wall {
-            let clear = vk::ClearAttachment { aspect_mask: vk::ImageAspectFlags::DEPTH, color_attachment: 0, clear_value: value(wall) };
-            device.cmd_clear_attachments(game.list, from_ref(&clear), from_ref(&square));
+        for (point, (row, part)) in point.into_iter().flat_map(|point| mode.slope().map(move |row| (point, row))) {
+            let clear =
+                vk::ClearAttachment { aspect_mask: vk::ImageAspectFlags::DEPTH, color_attachment: 0, clear_value: value(point * part) };
+            let rect = vk::Rect2D {
+                offset: vk::Offset2D { x: row.left, y: row.top },
+                extent: vk::Extent2D { width: (row.right - row.left) as u32, height: 1 },
+            };
+            let row = vk::ClearRect { rect, base_array_layer: 0, layer_count: 1 };
+            device.cmd_clear_attachments(game.list, from_ref(&clear), from_ref(&row));
         }
         if newer {
             device.cmd_end_rendering(game.list);
@@ -183,14 +183,14 @@ pub fn run(window: HWND, mut walk: Walk, mode: &Mode) -> Result<()> {
             let none = vk::ImageUsageFlags::empty();
             (scene, other) = (depth(&game, newer, size, none)?, depth(&game, newer, size, none)?);
         }
-        let wall = walk.depth();
+        let point = walk.depth();
         game.show(square(), |game| {
             pass(game, shadows, mode, 0.5, None);
             turn(game, shadows, written, read);
             pass(game, other, mode, 0.25, None);
             turn(game, other, written, read);
             // Twice, as a pass before the main one does.
-            for value in [wall / 2., wall] {
+            for value in [point / 2., point] {
                 pass(game, scene, mode, 0., Some(value));
                 turn(game, scene, written, read);
             }
