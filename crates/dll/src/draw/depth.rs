@@ -10,6 +10,7 @@ pub use tests::turn;
 
 use std::{
     cell::Cell,
+    hint::spin_loop,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Mutex, MutexGuard, PoisonError, TryLockError,
@@ -113,13 +114,18 @@ impl<P> Slot<P> {
         lock(&self.0)
     }
 
-    /// For a thread that may hold a lock the hooks need.
+    /// For a thread that may hold a lock the hooks need. A hook that only counts is out of the slot in no time, one that waits for that
+    /// lock never is.
     pub fn try_get(&self) -> Option<MutexGuard<'_, Option<P>>> {
-        match self.0.try_lock() {
+        const LOOKS: usize = 1000;
+        (0..LOOKS).find_map(|_| match self.0.try_lock() {
             Ok(held) => Some(held),
             Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        }
+            Err(TryLockError::WouldBlock) => {
+                spin_loop();
+                None
+            }
+        })
     }
 
     /// From a hook: a load and no more unless a click waits for this frame.
@@ -127,7 +133,7 @@ impl<P> Slot<P> {
         Self::while_open(|| Some(self.get()), act);
     }
 
-    /// The same for a thread that may hold a lock the renderer needs: skipped while another has the slot.
+    /// The same for a thread that may hold a lock the renderer needs: skipped if another keeps the slot.
     pub fn try_with(&self, act: impl FnOnce(&mut P)) {
         Self::while_open(|| self.try_get(), act);
     }
@@ -302,10 +308,16 @@ impl Click {
     }
 }
 
-/// Of the barriers of one call the first for each texture: it tells the state the texture is in before the call.
-pub fn firsts<I: Iterator + Clone, K: PartialEq>(all: I, texture: impl Fn(&I::Item) -> K) -> impl Iterator<Item = I::Item> {
+/// Of the barriers of one call those that are `done`, each the first for its texture: that one tells the state it is in before the call.
+/// A game may give hundreds at once.
+pub fn firsts<I: Iterator + Clone, K: PartialEq>(
+    all: I,
+    done: impl Fn(&I::Item) -> bool,
+    texture: impl Fn(&I::Item) -> K,
+) -> impl Iterator<Item = I::Item> {
     let known = all.clone();
-    all.enumerate().filter(move |(at, one)| known.clone().take(*at).all(|other| texture(&other) != texture(one))).map(|(_, one)| one)
+    let first = move |at, one: &I::Item| known.clone().take(at).all(|other| texture(&other) != texture(one));
+    all.enumerate().filter(move |(at, one)| done(one) && first(*at, one)).map(|(_, one)| one)
 }
 
 /// How a depth texel lies in a buffer.

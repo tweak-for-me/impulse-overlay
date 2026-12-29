@@ -5,6 +5,8 @@ mod hooks;
 #[cfg(test)]
 mod tests;
 
+use std::cmp::Reverse;
+
 use windows::{
     Win32::Graphics::{
         Direct3D::{D3D_SRV_DIMENSION_TEXTURE2D, D3D_SRV_DIMENSION_TEXTURE2DMS},
@@ -86,8 +88,10 @@ impl Renderer {
         let mut slot = PICKER.try_get().ok_or_else(Error::empty)?;
         let picker = slot.as_mut().ok_or_else(Error::empty)?;
         picker.open = false;
-        // What the game never cleared is still whole.
-        for one in std::mem::take(&mut picker.seen) {
+        // What the game never cleared is still whole. The most bound first: the others are not worth a copy then.
+        let mut seen = std::mem::take(&mut picker.seen);
+        seen.sort_by_key(|one| Reverse(one.binds));
+        for one in seen {
             picker.offer(&one.texture, &one.view, one.binds);
         }
         let Best { binds, texture, spot } = picker.best;

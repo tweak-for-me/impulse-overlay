@@ -283,10 +283,8 @@ struct Turned {
 fn look<I: Iterator<Item = Turned> + Clone>(list: vk::CommandBuffer, images: impl FnOnce() -> I) {
     PICKER.with(|picker| {
         let depths = images().filter(|one| one.part.aspect_mask.contains(vk::ImageAspectFlags::DEPTH));
-        for one in firsts(depths, |one| one.image) {
-            if done(&one) {
-                picker.copy(list, one.image, one.part, one.layouts[0]);
-            }
+        for one in firsts(depths, done, |one| one.image) {
+            picker.copy(list, one.image, one.part, one.layouts[0]);
         }
     });
 }

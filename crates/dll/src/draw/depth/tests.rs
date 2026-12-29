@@ -112,9 +112,19 @@ fn a_view_without_depth_is_no_view_of_the_scene() {
 
 #[test]
 fn the_first_barrier_of_a_texture_tells_its_state() {
-    let call = [("depth", 1), ("colour", 1), ("depth", 2), ("colour", 2), ("shadow", 1)];
-    let first: Vec<_> = firsts(call.iter(), |(texture, _)| *texture).copied().collect();
-    assert_eq!(first, [("depth", 1), ("colour", 1), ("shadow", 1)]);
+    let call = [("depth", 1), ("colour", 0), ("depth", 2), ("colour", 2), ("shadow", 1)];
+    let looks = std::cell::Cell::new(0);
+    let texture = |(texture, _): &&(&'static str, u32)| {
+        looks.set(looks.get() + 1);
+        *texture
+    };
+    let first: Vec<_> = firsts(call.iter(), |(_, done)| *done > 0, texture).copied().collect();
+    assert_eq!(first, [("depth", 1), ("shadow", 1)]);
+    // Of what is not done nothing is asked: a call has hundreds of those.
+    let many = std::iter::repeat_n(("colour", 0), 500).chain([("depth", 1)]).collect::<Vec<_>>();
+    looks.set(0);
+    assert_eq!(firsts(many.iter(), |(_, done)| *done > 0, texture).count(), 1);
+    assert!(looks.get() <= 2 * many.len(), "{} looks", looks.get());
 }
 
 #[test]

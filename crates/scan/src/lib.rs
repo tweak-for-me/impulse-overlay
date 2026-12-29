@@ -101,6 +101,20 @@ impl Memory {
         }
     }
 
+    /// `matrix` for the addresses from `first` to `last` in one page, by a single read: a call to the kernel takes far longer than all that
+    /// is done with one.
+    fn page(&self, first: usize, last: usize) -> impl Fn(usize) -> Option<[f32; 16]> {
+        let place = |address| camera::doubles(address).unwrap_or(address);
+        let (from, mut bytes) = (place(first), [0; PAGE + DOUBLES]);
+        let read = bytes.get_mut(..place(last) + DOUBLES - from).is_some_and(|bytes| self.fill(from, bytes));
+        move |address| match camera::doubles(address) {
+            // The game let go of some of it.
+            _ if !read => self.matrix(address),
+            Some(address) => doubles(&bytes[address - from..]),
+            None => floats(&bytes[address - from..]),
+        }
+    }
+
     pub fn camera(&self, address: usize, aspect: f32) -> Option<Camera> {
         Camera::of(&self.matrix(address)?, aspect)
     }

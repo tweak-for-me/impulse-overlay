@@ -261,12 +261,8 @@ unsafe extern "system" fn barrier(list: *mut c_void, count: u32, barriers: *cons
         unsafe {
             let Some(list) = ID3D12GraphicsCommandList::from_raw_borrowed(&list) else { return };
             let turned = slice::from_raw_parts(barriers, count as usize).iter().filter_map(turned);
-            for (flags, now) in firsts(turned, |(_, now)| now.pResource.as_ref().map(Interface::as_raw)) {
-                if done(now)
-                    // It had its copy at the beginning.
-                    && !flags.contains(D3D12_RESOURCE_BARRIER_FLAG_END_ONLY)
-                    && let Some(texture) = now.pResource.as_ref()
-                {
+            for (_, now) in firsts(turned, done, |(_, now)| now.pResource.as_ref().map(Interface::as_raw)) {
+                if let Some(texture) = now.pResource.as_ref() {
                     picker.copy(list, texture, |back| turn(list, texture, back));
                 }
             }
@@ -298,10 +294,8 @@ unsafe extern "system" fn enhanced_barrier(list: *mut c_void, count: u32, groups
                 .filter(|group| group.Type == D3D12_BARRIER_TYPE_TEXTURE && group.NumBarriers > 0)
                 .flat_map(|group| slice::from_raw_parts(group.Anonymous.pTextureBarriers, group.NumBarriers as usize))
                 .filter(|now| of_depth(now));
-            for now in firsts(turned, |now| now.pResource.as_ref().map(Interface::as_raw)) {
-                if leaves(now)
-                    && let Some(texture) = now.pResource.as_ref()
-                {
+            for now in firsts(turned, |now| leaves(now), |now| now.pResource.as_ref().map(Interface::as_raw)) {
+                if let Some(texture) = now.pResource.as_ref() {
                     picker.copy(list, texture, |back| turn_layout(list, texture, back));
                 }
             }
@@ -362,7 +356,8 @@ fn turned(barrier: &D3D12_RESOURCE_BARRIER) -> Option<(D3D12_RESOURCE_BARRIER_FL
     matches!(now.Subresource, 0 | D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES).then_some((barrier.Flags, now))
 }
 
-fn done(now: &D3D12_RESOURCE_TRANSITION_BARRIER) -> bool {
+/// The end of a split barrier had its copy at the beginning.
+fn done((flags, now): &(D3D12_RESOURCE_BARRIER_FLAGS, &D3D12_RESOURCE_TRANSITION_BARRIER)) -> bool {
     let writes = |state: D3D12_RESOURCE_STATES| state.contains(D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    writes(now.StateBefore) && !writes(now.StateAfter)
+    writes(now.StateBefore) && !writes(now.StateAfter) && !flags.contains(D3D12_RESOURCE_BARRIER_FLAG_END_ONLY)
 }

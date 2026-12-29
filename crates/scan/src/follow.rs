@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use camera::{Camera, Depth, Vec3, dot, length, upward};
 
-use crate::Memory;
+use crate::{Memory, PAGE};
 
 /// Two copies are read one after another, and the camera moves meanwhile.
 const ALIKE: f32 = 0.01;
@@ -12,12 +12,18 @@ const ALIKE: f32 = 0.01;
 const ALONG: f32 = 0.9;
 
 /// Candidates over time.
-pub struct Follow(Vec<Candidate>);
+pub struct Follow {
+    /// By address.
+    all: Vec<Candidate>,
+    samples: usize,
+    /// Only those that move are few enough to keep each facing of.
+    moving: bool,
+}
 
 #[derive(Default)]
 struct Candidate {
     address: usize,
-    /// At each sample.
+    /// At each sample, or at the last one alone.
     facing: Vec<Option<Vec3>>,
     up: Vec3,
     seen: Option<Camera>,
@@ -27,51 +33,48 @@ struct Candidate {
 }
 
 impl Follow {
-    pub fn new(addresses: Vec<usize>) -> Self {
-        Self(addresses.into_iter().map(|address| Candidate { address, ..Default::default() }).collect())
+    /// The addresses as a scan gives them, in their order.
+    pub fn new(addresses: impl IntoIterator<Item = usize>) -> Self {
+        let all = addresses.into_iter().map(|address| Candidate { address, ..Default::default() }).collect();
+        Self { all, samples: 0, moving: false }
     }
 
     pub fn sample(&mut self, memory: &Memory, aspect: f32) {
-        for one in &mut self.0 {
-            let matrix = memory.matrix(one.address);
-            one.reversed = one.reversed.or_else(|| Some(Depth::of(matrix.as_ref()?, aspect, false)?.reversed()));
-            one.seen = matrix.and_then(|matrix| Camera::of(&matrix, aspect));
-            let now = one.seen.map(|camera| {
-                let scale = length(camera.up);
-                one.up = std::array::from_fn(|i| one.up[i] + camera.up[i] / scale);
-                camera.forward
-            });
-            one.changes += usize::from(now.is_some() && one.facing.last().is_some_and(|before| before.is_some() && *before != now));
-            one.valid += usize::from(now.is_some());
-            one.facing.push(now);
+        self.samples += 1;
+        for page in self.all.chunk_by_mut(|a, b| a.address / PAGE == b.address / PAGE) {
+            let matrix = memory.page(page[0].address, page[page.len() - 1].address);
+            for one in page {
+                one.see(matrix(one.address), aspect, self.moving);
+            }
         }
     }
 
     /// The most changes of a candidate that was a camera at every sample: memory that flickers counts for nothing.
     pub fn steady(&self) -> usize {
-        self.0.iter().filter(|one| one.valid == one.facing.len()).map(|one| one.changes).max().unwrap_or(0)
+        self.all.iter().filter(|one| one.valid == self.samples).map(|one| one.changes).max().unwrap_or(0)
     }
 
     /// Most are no cameras any more.
     pub fn gone(&self) -> bool {
-        self.0.iter().filter(|one| matches!(one.facing.last(), Some(None))).count() * 2 > self.0.len()
+        self.all.iter().filter(|one| matches!(one.facing.last(), Some(None))).count() * 2 > self.all.len()
     }
 
     /// Only the steady ones that changed, followed afresh.
     pub fn moving(self) -> Self {
-        Self::new(self.0.into_iter().filter(|one| one.changes > 0 && one.valid == one.facing.len()).map(|one| one.address).collect())
+        let steady = self.all.into_iter().filter(|one| one.changes > 0 && one.valid == self.samples);
+        Self { moving: true, ..Self::new(steady.map(|one| one.address)) }
     }
 
     /// Those that keep up with the most changed one, the first to get each facing first; with how late they are, in samples.
     pub fn live(&self) -> Vec<(usize, f32)> {
         let key = |facing: Vec3| facing.map(f32::to_bits);
         let mut first = HashMap::new();
-        for sample in 0..self.0.first().map_or(0, |one| one.facing.len()) {
-            for facing in self.0.iter().filter_map(|one| one.facing[sample]) {
+        for sample in 0..self.all.first().map_or(0, |one| one.facing.len()) {
+            for facing in self.all.iter().filter_map(|one| one.facing[sample]) {
                 first.entry(key(facing)).or_insert(sample);
             }
         }
-        let mut live: Vec<_> = self.0.iter().filter(|one| one.valid * 10 >= one.facing.len() * 9).collect();
+        let mut live: Vec<_> = self.all.iter().filter(|one| one.valid * 10 >= one.facing.len() * 9).collect();
         let most = live.iter().map(|one| one.changes).max().unwrap_or(0);
         let late = |one: &Candidate| {
             let changed = one.facing.windows(2).enumerate().filter_map(|(at, pair)| Some((at + 1, pair[0]?, pair[1]?)));
@@ -94,7 +97,7 @@ impl Follow {
     /// Those of `live` that are as good as the one at `camera`, which is first: other places a game keeps the same matrix in. Not the
     /// last frame's, nor another lens, origin or side.
     pub fn copies(&self, live: &[(usize, f32)], camera: usize) -> Vec<usize> {
-        let seen = |address| self.0.iter().find(|one| one.address == address)?.seen;
+        let seen = |address| self.all.iter().find(|one| one.address == address)?.seen;
         let late = |address| live.iter().find(|one| one.0 == address).map_or(0., |one| one.1);
         let same = |other: usize| {
             let (one, other) = (seen(camera)?, seen(other)?);
@@ -104,6 +107,24 @@ impl Follow {
         };
         let others = live.iter().filter(|(address, after)| *address != camera && after - late(camera) < 1. && same(*address) == Some(true));
         std::iter::once(camera).chain(others.map(|(address, _)| *address)).collect()
+    }
+}
+
+impl Candidate {
+    fn see(&mut self, matrix: Option<[f32; 16]>, aspect: f32, all: bool) {
+        self.reversed = self.reversed.or_else(|| Some(Depth::of(matrix.as_ref()?, aspect, false)?.reversed()));
+        self.seen = matrix.and_then(|matrix| Camera::of(&matrix, aspect));
+        let now = self.seen.map(|camera| {
+            let scale = length(camera.up);
+            self.up = std::array::from_fn(|i| self.up[i] + camera.up[i] / scale);
+            camera.forward
+        });
+        self.changes += usize::from(now.is_some() && self.facing.last().is_some_and(|before| before.is_some() && *before != now));
+        self.valid += usize::from(now.is_some());
+        if !all {
+            self.facing.clear();
+        }
+        self.facing.push(now);
     }
 }
 
@@ -132,8 +153,12 @@ mod tests {
 
     use super::*;
 
+    fn follow(all: Vec<Candidate>) -> Follow {
+        Follow { samples: all[0].facing.len(), all, moving: true }
+    }
+
     fn live(all: Vec<Candidate>) -> Vec<usize> {
-        Follow(all).live().into_iter().map(|(address, _)| address).collect()
+        follow(all).live().into_iter().map(|(address, _)| address).collect()
     }
 
     #[test]
@@ -150,7 +175,7 @@ mod tests {
         let at = [900., -400., 35.];
         let (last_frame, weapon, elsewhere) = (view(3, 6, at, 90.), view(4, 0, at, 60.), view(5, 0, [900., 1648., 35.], 90.));
         let side = Candidate { seen: seen(at, 130., 90.), ..view(6, 0, at, 90.) };
-        let follow = Follow(vec![view(1, 0, at, 90.), view(2, 0, [900.2, -400., 35.], 90.), last_frame, weapon, elsewhere, side]);
+        let follow = follow(vec![view(1, 0, at, 90.), view(2, 0, [900.2, -400., 35.], 90.), last_frame, weapon, elsewhere, side]);
         assert_eq!(follow.copies(&follow.live(), 1), [1, 2]);
     }
 

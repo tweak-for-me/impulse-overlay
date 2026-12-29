@@ -3,7 +3,7 @@
 
 mod hooks;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use ash::{
     Device,
@@ -34,8 +34,10 @@ struct Picker {
     sent: bool,
     click: Click,
     written: Written,
-    /// The areas of the frame's passes, and what a depth image of each takes: without a stencil, and with one.
-    drawn: Vec<([u32; 2], [u64; 2])>,
+    /// The areas of the frame's passes.
+    drawn: Vec<[u32; 2]>,
+    /// What a depth image of an area takes, without a stencil and with one: only one made for it tells.
+    takes: BTreeMap<[u32; 2], [u64; 2]>,
 }
 
 // SAFETY: handles used under the slot's lock, and memory mapped for good.
@@ -100,6 +102,7 @@ impl Picker {
             click: Click::default(),
             written: Written::default(),
             drawn: Vec::new(),
+            takes: BTreeMap::new(),
         };
         // SAFETY: a live device; every description lives through its call.
         unsafe {
@@ -193,17 +196,15 @@ impl Picker {
         }
         // SAFETY: the game's live image.
         let bytes = unsafe { self.device.get_image_memory_requirements(image) }.size;
+        let made = |size| [vk::Format::D32_SFLOAT, vk::Format::D32_SFLOAT_S8_UINT].map(|format| hooks::takes(&self.device, size, format));
+        let fits = |&size: &[u32; 2]| match *self.takes.entry(size).or_insert_with(|| made(size)) {
+            // 24 bits and a stencil take as much as 32 without one.
+            [plain, _] if bytes == plain => Some((size, if stencil { Texel::Unorm24 } else { Texel::Float })),
+            [_, with_stencil] if bytes == with_stencil => Some((size, Texel::Float)),
+            _ => None,
+        };
         // Of two that take the same the smaller: a copy never reaches past the image.
-        let found = self
-            .drawn
-            .iter()
-            .filter_map(|&(size, [plain, with_stencil])| match bytes {
-                // 24 bits and a stencil take as much as 32 without one.
-                _ if bytes == plain => Some((size, if stencil { Texel::Unorm24 } else { Texel::Float })),
-                _ if bytes == with_stencil => Some((size, Texel::Float)),
-                _ => None,
-            })
-            .min_by_key(|(size, _)| *size);
+        let found = self.drawn.iter().filter_map(fits).min_by_key(|(size, _)| *size);
         if found.is_none() {
             self.click.skip([0; 2], 1);
         }
@@ -211,9 +212,8 @@ impl Picker {
     }
 
     fn drew(&mut self, area: [u32; 2]) {
-        if !self.drawn.iter().any(|(known, _)| *known == area) {
-            let takes = [vk::Format::D32_SFLOAT, vk::Format::D32_SFLOAT_S8_UINT].map(|format| hooks::takes(&self.device, area, format));
-            self.drawn.push((area, takes));
+        if !self.drawn.contains(&area) {
+            self.drawn.push(area);
         }
     }
 }
