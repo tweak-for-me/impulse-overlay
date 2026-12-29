@@ -68,7 +68,7 @@ pub fn run(kind: Kind) -> Result<()> {
     }
     let mark = ["mark", &pid.to_string(), "5", name, &thing.to_string()];
     let mut host = Running(Command::new(env::current_exe()?).args(mark).spawn()?);
-    until(Duration::from_secs(5), "a mark", || on_target(window)).map_err(|error| format!("{error}, {}", seen(window)))?;
+    settled(window)?;
     let off: Vec<f32> = (0..SHOTS).filter_map(|_| on_target(window)).collect();
     println!("{name}: the mark's distance from its target, pixels: {off:.1?}");
     if off.len() < SHOTS / 2 || off.iter().any(|&off| off > 1.5) {
@@ -120,6 +120,15 @@ fn square(window: HWND) -> Option<i32> {
     let first = white.next()?;
     let last = white.next_back()?;
     (last - first == 39 && white.count() == 38).then_some(first)
+}
+
+fn settled(window: HWND) -> Result<()> {
+    until(Duration::from_secs(8), "a mark", || on_target(window)).map_err(|error| format!("{error}, {}", seen(window)))?;
+    if ::gpu::wine() {
+        // There the DLL hears the game ask for its frames only a moment later.
+        sleep(Duration::from_secs(1));
+    }
+    Ok(())
 }
 
 /// How far the mark is from the thing it marks, where the picture shows both.

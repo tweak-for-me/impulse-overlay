@@ -1,8 +1,9 @@
 //! Marks on points of the game's world, seen by the camera of the very frame they go over.
 
+pub mod asked;
 mod eye;
 #[cfg(feature = "depth")]
-mod pick;
+pub mod pick;
 mod places;
 #[cfg(feature = "depth")]
 mod relief;
@@ -15,7 +16,10 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use protocol::{Api, Block, Sprite, WorldCopy};
 
-use crate::draw::{ATLAS, Quad, Scene};
+use crate::{
+    draw::{ATLAS, Quad, Scene},
+    process::library::wine,
+};
 use eye::Eye;
 use places::Places;
 
@@ -27,6 +31,9 @@ pub struct World {
     places: Places,
     #[cfg(feature = "depth")]
     picking: Option<pick::Picking>,
+    /// Frames shown while another could have looked.
+    #[cfg(feature = "depth")]
+    unheard: usize,
     /// The app's aim, and which one it is.
     #[cfg(feature = "depth")]
     aim: (u64, Option<protocol::Aim>),
@@ -48,10 +55,13 @@ impl World {
     pub fn show(&mut self, block: &Block, api: Api, size: [f32; 2], scene: &mut Scene) {
         block.world.read(&mut self.version, &mut self.copy);
         let world = &self.copy;
+        asked::follow(if api == Api::Vulkan && wine() { world.matrix } else { 0 });
         #[cfg(feature = "depth")]
         let aimed = self.ring.aimed().is_some();
         #[cfg(not(feature = "depth"))]
         let aimed = false;
+        #[cfg(feature = "depth")]
+        pick::found(&mut self.ring);
         let clip = self.eye.see(world, size[0] / size[1], aimed || !world.marks.is_empty());
         self.places.see(world);
         let mut shown = 0;

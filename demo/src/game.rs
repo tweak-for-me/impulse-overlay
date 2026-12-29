@@ -80,12 +80,14 @@ impl Kind {
         found.map(|(kind, _)| kind).ok_or_else(|| format!("{name}: {}", Self::names()).into())
     }
 
+    /// Of the frames on the screen: Wine shows Direct3D's through Vulkan.
     pub fn api(self) -> Api {
         match self {
+            Self::OpenGl | Self::OpenGlCore => Api::OpenGl,
+            _ if gpu::wine() => Api::Vulkan,
             Self::D3D11 | Self::D3D11Old => Api::D3D11,
             Self::D3D12 => Api::D3D12,
             Self::Vulkan => Api::Vulkan,
-            Self::OpenGl | Self::OpenGlCore => Api::OpenGl,
             Self::D3D9 | Self::D3D9Ex => Api::D3D9,
         }
     }

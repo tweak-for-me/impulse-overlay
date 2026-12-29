@@ -18,13 +18,16 @@ use windows::{
 use super::{CLEAR, TARGET, chain_desc};
 use crate::Result;
 
+/// Frames on their way, as in other games.
+const AHEAD: usize = 3;
+
 pub struct Game {
     device: ID3D12Device,
     /// The first presents, and after a resize each its own buffer.
     queues: [ID3D12CommandQueue; 2],
     resized: bool,
     chain: IDXGISwapChain3,
-    allocator: ID3D12CommandAllocator,
+    allocators: [ID3D12CommandAllocator; AHEAD],
     list: ID3D12GraphicsCommandList,
     targets: ID3D12DescriptorHeap,
     fence: ID3D12Fence,
@@ -51,15 +54,16 @@ impl Game {
             let queue = |kind| device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() });
             let other: ID3D12CommandQueue = queue(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             let queue: ID3D12CommandQueue = queue(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+            let allocator = || device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT);
+            let allocators: [ID3D12CommandAllocator; AHEAD] = [allocator()?, allocator()?, allocator()?];
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocators[0], None)?;
             list.Close()?;
             other.ExecuteCommandLists(&[Some(list.cast()?)]);
             let chain = CreateDXGIFactory1::<IDXGIFactory2>()?.CreateSwapChainForHwnd(&queue, window, &chain_desc(), None, None)?;
             let heap = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() };
             let mut game = Self {
                 chain: chain.cast()?,
-                allocator,
+                allocators,
                 list,
                 targets: device.CreateDescriptorHeap(&heap)?,
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
@@ -72,17 +76,17 @@ impl Game {
             };
             game.queues[1].Signal(&game.fence, 1)?;
             game.submitted = 1;
-            game.finish()?;
+            game.finish(1)?;
             Ok(game)
         }
     }
 
-    /// Everything on the queue, the overlay's list too.
-    fn finish(&mut self) -> Result<()> {
+    /// Everything on the queue up to that frame, the overlay's list too.
+    fn finish(&mut self, frame: u64) -> Result<()> {
         // SAFETY: the fence and the event are ours.
         unsafe {
-            if self.fence.GetCompletedValue() < self.submitted {
-                self.fence.SetEventOnCompletion(self.submitted, self.done)?;
+            if self.fence.GetCompletedValue() < frame {
+                self.fence.SetEventOnCompletion(frame, self.done)?;
                 WaitForSingleObject(self.done, INFINITE);
             }
         }
@@ -111,6 +115,10 @@ impl Game {
     }
 
     fn show(&mut self, target: RECT, scene: impl FnOnce(&ID3D12GraphicsCommandList)) -> Result<()> {
+        // Two queues do not end their frames in turn.
+        let ahead = if self.resized { 1 } else { AHEAD as u64 };
+        self.finish((self.submitted + 1).saturating_sub(ahead))?;
+        let allocator = &self.allocators[self.submitted as usize % AHEAD];
         // SAFETY: live objects of one device; `finish` freed the allocator.
         unsafe {
             let index = self.chain.GetCurrentBackBufferIndex();
@@ -118,8 +126,8 @@ impl Game {
             let buffer: ID3D12Resource = self.chain.GetBuffer(index)?;
             let view = self.targets.GetCPUDescriptorHandleForHeapStart();
             self.device.CreateRenderTargetView(&buffer, None, view);
-            self.allocator.Reset()?;
-            self.list.Reset(&self.allocator, None)?;
+            allocator.Reset()?;
+            self.list.Reset(allocator, None)?;
             scene(&self.list);
             self.list.ResourceBarrier(&[transition(&buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
             self.list.ClearRenderTargetView(view, &CLEAR, None);
@@ -131,8 +139,13 @@ impl Game {
             self.submitted += 1;
             queue.Signal(&self.fence, self.submitted)?;
         }
-        self.finish()?;
         self.check_errors()
+    }
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        let _ = self.finish(self.submitted);
     }
 }
 
@@ -142,6 +155,7 @@ impl super::Game for Game {
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        self.finish(self.submitted)?;
         self.queues.reverse();
         self.resized = true;
         let queues = [self.queues[0].cast().ok(), self.queues[1].cast().ok()];

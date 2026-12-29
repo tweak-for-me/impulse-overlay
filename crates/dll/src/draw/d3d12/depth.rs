@@ -21,7 +21,7 @@ use windows::{
 
 use super::{Renderer, buffer, mapped, part_transition, transition};
 use crate::{
-    draw::depth::{Click, Hooks, Sample, Slot, Texel, Written, firsts},
+    draw::depth::{Click, Hooks, Place, Sample, Slot, Texel, Written, firsts},
     error::{Error, Result},
     process::detour::{enable, put_before},
 };
@@ -44,6 +44,8 @@ struct Picker {
     /// `Written::PLACES`.
     read: ID3D12Resource,
     read_at: *mut u32,
+    /// Each at its own place.
+    numbers: ID3D12Resource,
     fence: ID3D12Fence,
     submitted: u64,
     /// Depth is copied whole or not at all.
@@ -127,7 +129,12 @@ impl Drop for Renderer {
 impl Picker {
     fn new(device: &ID3D12Device) -> Result<Self> {
         let read = buffer(device, D3D12_HEAP_TYPE_READBACK, (Written::PLACES * 4) as u64, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        let numbers = buffer(device, D3D12_HEAP_TYPE_UPLOAD, (Written::MOST * 4) as u64, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+        let numbers_at: *mut u32 = mapped(&numbers)?;
+        // SAFETY: ours, as large.
+        (0..Written::MOST).for_each(|number| unsafe { numbers_at.add(number).write(number as u32) });
         Ok(Self {
+            numbers,
             read_at: mapped(&read)?,
             read,
             // SAFETY: a live device.
@@ -184,7 +191,7 @@ impl Picker {
             }
             _ => return None,
         };
-        let at = self.written.place(texture.as_raw() as u64, size, spot, texel)? as u64 * 4;
+        let Place { room, last, number } = self.written.place(texture.as_raw() as u64, size, spot, texel)?;
         let (mut layout, mut bytes) = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(), 0);
         // SAFETY: the outputs are ours.
         unsafe { self.device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut layout), None, None, Some(&mut bytes)) };
@@ -201,8 +208,9 @@ impl Picker {
             list.CopyTextureRegion(&to, 0, 0, 0, &location(texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, depth), None);
             list.ResourceBarrier(&[transition(&whole, target, source)]);
             for (word, texel_at, count) in Written::copies(spot) {
-                list.CopyBufferRegion(&self.read, at + word as u64 * 4, &whole, from(texel_at), u64::from(count) * texel.bytes());
+                list.CopyBufferRegion(&self.read, (room + word) as u64 * 4, &whole, from(texel_at), u64::from(count) * texel.bytes());
             }
+            list.CopyBufferRegion(&self.read, last as u64 * 4, &self.numbers, u64::from(number) * 4, 4);
             list.ResourceBarrier(&[transition(&whole, source, target)]);
             turn(true);
         }

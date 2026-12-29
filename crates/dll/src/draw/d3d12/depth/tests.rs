@@ -48,8 +48,8 @@ fn a_texel_of_the_scene_comes_out_of_the_games_own_list() -> Result<()> {
             picker.click = Click::new(SIZE, [20, 13]).ok_or_else(Error::empty)?;
             picker.written.next(picker.read_at);
             let mut passes = Vec::new();
-            // The scene is written twice: its last depth counts.
-            for (size, values) in [([24, 14], &[0.9f32][..]), (SIZE, &[0.7, 0.4]), (SIZE, &[0.8]), ([16, 16], &[0.1, 0.1, 0.1])] {
+            // The scene is written twice, and cleared for the interface: its last depth counts.
+            for (size, values) in [([24, 14], &[0.9f32][..]), (SIZE, &[0.7, 0.4, 1.]), (SIZE, &[0.8]), ([16, 16], &[0.1, 0.1, 0.1])] {
                 let texture = depth(&device, size, format)?;
                 device.CreateDepthStencilView(&texture, None, view);
                 for value in values {

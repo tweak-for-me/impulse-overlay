@@ -147,6 +147,18 @@ fn a_view_known_too_late_is_a_guess_for_the_next_frame() {
     assert_eq!(frame(click, 9).map(|(why, _)| why), Some(None));
 }
 
+/// As the GPU does it.
+///
+/// # Safety
+/// `at` has `PLACES`.
+unsafe fn run(at: *mut u32, Place { room, last, number }: Place, depth: f32) {
+    // SAFETY: as the caller says.
+    unsafe {
+        (room..room + Written::ROOM).for_each(|place| at.add(place).write(depth.to_bits()));
+        at.add(last).write(number);
+    }
+}
+
 #[test]
 fn the_scene_is_the_largest_then_the_most_written() {
     let mut places = vec![0u32; Written::PLACES];
@@ -158,8 +170,7 @@ fn the_scene_is_the_largest_then_the_most_written() {
         for _ in 0..2 {
             written.next(at);
             let mut put = |texture, size, depth: f32| {
-                let place = written.place(texture, size, Spot { size, texel: [0, 0] }, Texel::Float);
-                place.map(|place| (place..place + Written::ROOM).for_each(|place| at.add(place).write(depth.to_bits())))
+                written.place(texture, size, Spot { size, texel: [0, 0] }, Texel::Float).map(|place| run(at, place, depth))
             };
             (0..3).for_each(|_| _ = put(1, [960, 540], 1.));
             (0..1).for_each(|_| _ = put(2, [1920, 1080], 2.));
@@ -169,14 +180,50 @@ fn the_scene_is_the_largest_then_the_most_written() {
             assert_eq!(written.choose(&click), None);
             assert_eq!(written.scene(at).map(|sample| (sample.depth, sample.net)), Some((3., vec![3.; SIDE * SIDE])));
         }
-        // Both clicks have their own places.
-        assert_eq!(places.iter().filter(|&&bits| bits == 3f32.to_bits()).count(), 2 * Written::ROOM);
+        // Both clicks have their own places, and each writing.
+        assert_eq!(places.iter().filter(|&&bits| bits == 3f32.to_bits()).count(), 2 * 2 * Written::ROOM);
         written.next(at);
-        assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), Some(3 * Written::TURN));
+        let first = Place { room: 3 * Written::TURN + Written::MOST, last: 3 * Written::TURN, number: 0 };
+        assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), Some(first));
         assert!(written.choose(&click).is_some());
         assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), None, "the frame has ended");
         assert_eq!(written.scene(at), None);
     }
+}
+
+#[test]
+fn a_depth_that_is_cleared_for_the_interface_is_read_as_it_was() {
+    const SIZE: [u32; 2] = [1920, 1080];
+    let mut places = vec![0u32; Written::PLACES];
+    let at = places.as_mut_ptr();
+    let mut written = Written::default();
+    let Some(click) = Click::new(SIZE, [0, 0]) else { panic!("click") };
+    // Each a texture and what was written to it. `order`: of the lists, as the GPU ran them.
+    let mut seen = |writings: &[(u64, f32)], order: &[usize]| {
+        // SAFETY: as many places as asked for.
+        unsafe {
+            written.next(at);
+            let spot = Spot { size: SIZE, texel: [0, 0] };
+            let rooms: Vec<_> = writings.iter().map(|&(texture, _)| written.place(texture, SIZE, spot, Texel::Float)).collect();
+            assert_eq!(written.choose(&click), None);
+            for &one in order {
+                rooms[one].into_iter().for_each(|room| run(at, room, writings[one].1));
+            }
+            written.scene(at).map(|sample| sample.depth)
+        }
+    };
+    assert_eq!(seen(&[(1, 0.5), (1, 0.4), (1, 0.)], &[0, 1, 2]), Some(0.4));
+    assert_eq!(seen(&[(1, 0.5), (1, 0.4), (1, 1.)], &[1, 0, 2]), Some(0.4), "of those before the last the one recorded last");
+    assert_eq!(seen(&[(1, 0.5), (1, 0.4)], &[1, 0]), Some(0.5), "lists run in an order of their own");
+    assert_eq!(seen(&[(1, 0.), (1, 0.)], &[0, 1]), Some(0.), "the sky");
+    assert_eq!(seen(&[(1, 0.5), (1, 0.)], &[1]), Some(0.), "a list that never ran");
+    assert_eq!(seen(&[(1, 0.5)], &[]), None);
+    // Something else of the scene's size, written as often. Written less it is not asked.
+    assert_eq!(seen(&[(2, 1.), (1, 0.5)], &[0, 1]), Some(0.5));
+    assert_eq!(seen(&[(2, 0.25), (1, 0.), (1, 0.)], &[0, 1, 2]), Some(0.));
+    // More than there are rooms.
+    let many: Vec<_> = (0..40).map(|at| (1, at as f32 / 64.)).collect();
+    assert_eq!(seen(&many, &(0..40).collect::<Vec<_>>()), Some(39. / 64.));
 }
 
 #[test]

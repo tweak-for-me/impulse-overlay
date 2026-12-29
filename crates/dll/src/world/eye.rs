@@ -8,29 +8,51 @@ use std::{
 use camera::{Camera, Clip};
 use protocol::WorldCopy;
 
+use super::asked;
 use crate::process::memory::Reader;
+
+pub type Matrix = [f32; 16];
 
 /// A read the game's write tears, or a slot another camera has for a moment, is bridged this long.
 const BRIDGE: Duration = Duration::from_millis(100);
 
+/// Where the game keeps it.
 #[derive(Default)]
-pub struct Eye {
-    matrix: u64,
+pub struct Source {
+    pub matrix: u64,
     reader: Reader,
-    /// As it was read for this Present's marks.
-    raw: Option<[f32; 16]>,
-    /// The newest first.
-    past: VecDeque<Clip>,
-    seen: Option<Instant>,
 }
 
-impl Eye {
-    fn read(&mut self) -> Option<[f32; 16]> {
-        let address = usize::try_from(self.matrix).ok()?;
+impl Source {
+    pub fn new(matrix: u64) -> Self {
+        Self { matrix, reader: Reader::default() }
+    }
+
+    pub fn read(&mut self) -> Option<Matrix> {
+        let address = usize::try_from(self.matrix).ok().filter(|&address| address != 0)?;
         match camera::doubles(address) {
             Some(address) => self.reader.read(address).map(camera::narrow),
             None => self.reader.read(address),
         }
+    }
+}
+
+#[derive(Default)]
+pub struct Eye {
+    source: Source,
+    /// As it was read for this Present's marks.
+    raw: Option<Matrix>,
+    /// The newest first.
+    past: VecDeque<Clip>,
+    seen: Option<Instant>,
+    /// It looks from the game's own Present: at the frame asked for there, not at the one shown.
+    pub asks: bool,
+}
+
+impl Eye {
+    fn read(&mut self) -> Option<Matrix> {
+        let shown = if self.asks { None } else { asked::shown(self.source.matrix) };
+        shown.unwrap_or_else(|| self.source.read())
     }
 
     /// A bridged or stabilized matrix cannot be paired with a depth sample.
@@ -46,8 +68,8 @@ impl Eye {
     /// Once per frame. Only the display projection may come from a previous frame. `any`: there is something to show by it.
     pub fn see(&mut self, world: &WorldCopy, aspect: f32, any: bool) -> Option<Clip> {
         self.raw = None;
-        if self.matrix != world.matrix {
-            *self = Self { matrix: world.matrix, ..Default::default() };
+        if self.source.matrix != world.matrix {
+            *self = Self { source: Source::new(world.matrix), asks: self.asks, ..Default::default() };
         }
         if world.matrix == 0 || !any {
             return None;

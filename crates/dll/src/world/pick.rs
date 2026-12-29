@@ -2,14 +2,17 @@
 //! later.
 
 use std::{
-    sync::atomic::Ordering::Relaxed,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
 use camera::Depth;
 use protocol::{Block, Extended, Pick, Request};
 
-use super::{World, relief::Relief};
+use super::{World, asked::MOST, relief::Relief, ring::Ring};
 use crate::draw::{
     Frame, Renderer, Source, Target,
     depth::{Click, Watched},
@@ -17,6 +20,36 @@ use crate::draw::{
 
 /// For a frame with depth. A generated one has none, and may come without the Present we saw begin it.
 const LIMIT: Duration = Duration::from_secs(1);
+
+/// Direct3D under Wine is shown in Vulkan by one `World`, while another looks at the depth in the game's own Present, as on Windows.
+/// Whether that other one looks.
+static APART: AtomicBool = AtomicBool::new(false);
+/// Whether there is no other. Neither looks until it is known: seen from Vulkan a Direct3D frame begins and ends anywhere.
+static ALONE: AtomicBool = AtomicBool::new(false);
+/// Whether the other would have looked by now.
+static HEARS: AtomicBool = AtomicBool::new(false);
+/// What it found under the aim, for the one that shows.
+static FOUND: Mutex<Option<Option<Relief>>> = Mutex::new(None);
+
+/// None: not known yet.
+pub fn apart(looks: Option<bool>) {
+    APART.store(looks == Some(true), Relaxed);
+    ALONE.store(looks == Some(false), Relaxed);
+}
+
+/// The hooks for its Present are in, or cannot be.
+pub fn hears() {
+    HEARS.store(true, Relaxed);
+}
+
+/// Before the other shows the ring.
+pub(super) fn found(ring: &mut Ring) {
+    if APART.load(Relaxed)
+        && let Some(relief) = FOUND.lock().unwrap_or_else(PoisonError::into_inner).take()
+    {
+        ring.lies(relief);
+    }
+}
 
 #[derive(PartialEq)]
 struct View {
@@ -66,9 +99,27 @@ fn surface(projection: &Depth, uv: [f32; 2], value: f32) -> Pick {
 }
 
 impl World {
+    /// The one that looks alone.
+    pub fn looking() -> Self {
+        let mut world = Self::default();
+        world.eye.asks = true;
+        world
+    }
+
+    /// For the one that looks alone, once per frame. Whether someone waits for it.
+    pub fn awaited(&mut self, extended: &Extended, size: [u32; 2]) -> bool {
+        self.aim(&extended.aiming, size);
+        extended.block.world.read(&mut self.version, &mut self.copy);
+        let awaited = extended.picks.pending().is_some() || self.ring.aimed().is_some() || self.picking.is_some();
+        self.eye.see(&self.copy, size[0] as f32 / size[1] as f32, awaited);
+        awaited
+    }
+
     /// Once per frame, after `show`. Whether the host has its answer.
     pub fn look(&mut self, Extended { block, picks, .. }: &Extended, frame: &Frame, target: &Target, renderer: &mut Renderer) -> bool {
-        let Some(ask) = picks.pending().map(Ask::Host).or(self.ring.aimed().map(Ask::Aim)) else {
+        let looks = self.looks();
+        let ask = picks.pending().map(Ask::Host).or(self.ring.aimed().map(Ask::Aim));
+        let Some(ask) = ask.filter(|_| looks) else {
             // An aim taken away: the renderer holds textures of the game.
             if let Some(Picking { step: Step::Watching(_), .. }) = self.picking.take() {
                 let _ = renderer.close_depth(target);
@@ -84,12 +135,33 @@ impl World {
             Ask::Aim(_) => {
                 // Another frame will tell.
                 if !matches!(answer, Pick::Point(_) | Pick::Changed) {
-                    self.ring.lies(None);
+                    self.lies(None);
                 }
                 // At once the next: the relief is three frames old at best.
                 self.pick(block, ask, frame, target, renderer);
                 false
             }
+        }
+    }
+
+    fn looks(&mut self) -> bool {
+        let apart = APART.load(Relaxed);
+        if self.eye.asks || apart {
+            return self.eye.asks == apart;
+        }
+        if !ALONE.load(Relaxed) && HEARS.load(Relaxed) {
+            self.unheard += 1;
+            ALONE.store(self.unheard > MOST, Relaxed);
+        }
+        // Without a camera nobody has to look.
+        ALONE.load(Relaxed) || self.copy.matrix == 0
+    }
+
+    fn lies(&mut self, relief: Option<Relief>) {
+        if self.eye.asks {
+            *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = Some(relief);
+        } else {
+            self.ring.lies(relief);
         }
     }
 
@@ -132,7 +204,7 @@ impl World {
                     let sample = if upside_down { sample.turned() } else { sample };
                     let answer = surface(&projection, sample.at, sample.depth);
                     if matches!((ask, &answer), (Ask::Aim(_), Pick::Point(_))) {
-                        self.ring.lies(Some(Relief::new(projection, sample)));
+                        self.lies(Some(Relief::new(projection, sample)));
                     }
                     return Some(answer);
                 }
@@ -171,4 +243,18 @@ fn a_rejected_sample_is_not_a_clear() {
     assert_eq!(pick(f32::NAN), Pick::NoDepth("cannot unproject sample=NaN".into()));
     assert!(matches!(pick(f32::from_bits(1)), Pick::NoDepth(_)));
     assert!(matches!(pick(0.5), Pick::Point(_)));
+}
+
+#[test]
+fn nobody_looks_until_it_is_known_who_can() {
+    let mut worlds = [World::default(), World::looking()];
+    let looks = |worlds: &mut [World; 2], known| {
+        apart(known);
+        worlds.each_mut().map(World::looks)
+    };
+    assert_eq!(looks(&mut worlds, None), [true, false], "only to tell that there is no camera");
+    worlds[0].copy.matrix = 1;
+    assert_eq!([None, Some(true), Some(false)].map(|known| looks(&mut worlds, known)), [[false; 2], [false, true], [true, false]]);
+    hears();
+    assert_eq!((0..=MOST).position(|_| looks(&mut worlds, None)[0]), Some(MOST), "as many were asked for before");
 }

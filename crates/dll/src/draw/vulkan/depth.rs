@@ -12,7 +12,7 @@ use ash::{
 
 use super::Renderer;
 use crate::{
-    draw::depth::{Click, Sample, Slot, Texel, Written},
+    draw::depth::{Click, Place, Sample, Slot, Texel, Written},
     error::{Error, Result},
     process::{
         driver::{Gpu, error},
@@ -151,7 +151,7 @@ impl Picker {
         }
         let (size, texel) = self.shape(image, part.aspect_mask.contains(vk::ImageAspectFlags::STENCIL))?;
         let spot = self.click.spot(size, 1)?;
-        let at = self.written.place(image.as_raw(), size, spot, texel)? as u64 * 4;
+        let Place { room, last, number } = self.written.place(image.as_raw(), size, spot, texel)?;
         let source = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
         let (read, write) = (vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::TRANSFER_WRITE);
         let any = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
@@ -166,12 +166,12 @@ impl Picker {
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         };
-        // The same image may come again: its last texels count.
+        // The same image may come again: the last number counts.
         let ours = |after| vk::MemoryBarrier::default().src_access_mask(write).dst_access_mask(after);
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::DEPTH).layer_count(1);
         let region = |(word, [x, y], width): (usize, [u32; 2], u32)| {
             vk::BufferImageCopy::default()
-                .buffer_offset(at + word as u64 * 4)
+                .buffer_offset((room + word) as u64 * 4)
                 .image_subresource(layers)
                 .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
                 .image_extent(vk::Extent3D { width, height: 1, depth: 1 })
@@ -184,6 +184,7 @@ impl Picker {
         unsafe {
             self.device.cmd_pipeline_barrier(list, all, copy, none, &[ours(write)], &[], &[before]);
             self.device.cmd_copy_image_to_buffer(list, image, source, self.read, &regions);
+            self.device.cmd_fill_buffer(list, self.read, last as u64 * 4, 4, number);
             self.device.cmd_pipeline_barrier(list, copy, all | host, none, &[ours(vk::AccessFlags::HOST_READ)], &[], &[after]);
         }
         Some(())

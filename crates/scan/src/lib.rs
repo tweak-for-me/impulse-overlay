@@ -19,7 +19,9 @@ use windows::{
         Foundation::HANDLE,
         System::{
             Diagnostics::Debug::ReadProcessMemory,
-            Memory::{MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_READWRITE, VirtualQueryEx},
+            Memory::{
+                MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQueryEx,
+            },
             ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION},
             Threading::{
                 GetCurrentThread, IsWow64Process, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, SetThreadPriority,
@@ -119,8 +121,8 @@ impl Memory {
         Camera::of(&self.matrix(address)?, aspect)
     }
 
-    /// What the game writes: heaps and the modules' written globals, not files, code or the GPU's write-combined pages. Stacks may
-    /// have the freshest camera, and their pointers lead nowhere for long.
+    /// What the game writes: heaps and the modules' globals, not files, code or the GPU's write-combined pages. Stacks may have the
+    /// freshest camera, and their pointers lead nowhere for long.
     fn heaps(&self, stacks: bool) -> Vec<(usize, usize)> {
         let (mut address, mut stack, mut found) = (0, ptr::null_mut(), Vec::new());
         let mut region = MEMORY_BASIC_INFORMATION::default();
@@ -133,7 +135,8 @@ impl Memory {
             if kept
                 && region.State == MEM_COMMIT
                 && (region.Type == MEM_PRIVATE || region.Type == MEM_IMAGE)
-                && region.Protect == PAGE_READWRITE
+                // Wine calls a module's globals copied on a write, written or not.
+                && (region.Protect == PAGE_READWRITE || region.Protect == PAGE_WRITECOPY)
             {
                 found.push((region.BaseAddress as usize, region.RegionSize));
             }

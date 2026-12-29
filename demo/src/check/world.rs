@@ -9,7 +9,7 @@ use windows::Win32::Foundation::HWND;
 use super::{
     Running, clear, find, mark_and_target, on_target,
     sdk::{heard, open, own_window},
-    until,
+    settled, until,
 };
 use crate::{
     Result, built,
@@ -163,7 +163,7 @@ fn mark(world: &World) {
 
 /// On its point while the camera turns and moves. Gives the ways to it if they were told meanwhile.
 fn stays(world: &World, events: &Receiver<Event>, window: HWND) -> Result<Option<Vec<Path>>> {
-    until(LIMIT, "a mark", || on_target(window))?;
+    settled(window)?;
     let off: Vec<f32> = (0..SHOTS).filter_map(|_| on_target(window)).collect();
     let worst = off.iter().copied().fold(0., f32::max);
     if off.len() < SHOTS / 2 || worst > 1.5 {

@@ -15,17 +15,24 @@ use windows::{
 use crate::{
     error::{Error, Result},
     process::{
-        library::class_module,
+        library::{class_module, wine},
         memory::{Reader, read, words},
         probe::{BUFFERS, d3d12_chain, d3d12_queue},
     },
 };
 
-/// Of the first buffer's queue, the others follow.
-static PLACE: Mutex<Option<usize>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+struct Place {
+    /// Of the first buffer's queue.
+    offset: usize,
+    /// To the next buffer's. Under Wine they have one for all.
+    step: usize,
+}
+
+static PLACE: Mutex<Option<Place>> = Mutex::new(None);
 
 pub(super) struct Queues {
-    place: usize,
+    place: Place,
     /// Of a queue: what lies at `place` is one only with the same.
     vtable: usize,
     /// For each buffer: of its place in the swap chain and of its queue.
@@ -43,8 +50,9 @@ impl Queues {
     }
 
     pub fn of(&mut self, chain: &IDXGISwapChain3, buffer: u32) -> Result<ID3D12CommandQueue> {
+        let Place { offset, step } = self.place;
         let [held, class] = self.readers.get_mut(buffer as usize).ok_or_else(Error::empty)?;
-        let queue = held.read(chain.as_raw() as usize + self.place + buffer as usize * size_of::<usize>());
+        let queue = held.read(chain.as_raw() as usize + offset + buffer as usize * step);
         let queue = queue.filter(|&queue| class.read(queue) == Some(self.vtable));
         let queue = queue.ok_or_else(|| Error::new("no queue in the swap chain"))? as *mut c_void;
         // SAFETY: an object with a queue's vtable, which the swap chain keeps alive.
@@ -57,20 +65,26 @@ fn vtable(device: &ID3D12Device) -> Result<usize> {
     read(d3d12_queue(device)?.as_raw() as usize).ok_or_else(Error::empty)
 }
 
-fn find() -> Result<usize> {
+fn find() -> Result<Place> {
     const WORDS: usize = 512;
-    let chain = d3d12_chain()?.0;
+    const WORD: usize = size_of::<usize>();
+    let (chain, own) = d3d12_chain()?;
     let address = chain.as_raw() as usize;
-    // Its device and queues are D3D12's own, while ReShade gives us wrappers of them.
-    // SAFETY: a live swap chain.
-    let class = vtable(&unsafe { chain.GetDevice()? })?;
     let held: Vec<usize> = words(address, WORDS).collect();
-    // One pointer for each buffer and no more: with another beside them the first is anyone's guess.
-    let alone = |&first: &usize| {
-        let queue = held[first];
-        held[first..first + BUFFERS] == [queue; BUFFERS] && held.get(first + BUFFERS) != Some(&queue) && read(queue) == Some(class)
+    let (first, step) = if wine() {
+        (held.iter().position(|&queue| queue == own.as_raw() as usize), 0)
+    } else {
+        // Its device and queues are D3D12's own, while ReShade gives us wrappers of them.
+        // SAFETY: a live swap chain.
+        let class = vtable(&unsafe { chain.GetDevice()? })?;
+        // One pointer for each buffer and no more: with another beside them the first is anyone's guess.
+        let alone = |&first: &usize| {
+            let queue = held[first];
+            held[first..first + BUFFERS] == [queue; BUFFERS] && held.get(first + BUFFERS) != Some(&queue) && read(queue) == Some(class)
+        };
+        ((0..held.len().saturating_sub(BUFFERS)).find(alone), WORD)
     };
-    let place = (0..held.len().saturating_sub(BUFFERS)).find(alone).map(|first| first * size_of::<usize>());
+    let place = first.map(|first| Place { offset: first * WORD, step });
     place.ok_or_else(|| Error::new(format!("a swap chain of {} does not hold its queues", class_module(address).unwrap_or_default())))
 }
 

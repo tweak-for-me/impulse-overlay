@@ -1,5 +1,7 @@
 //! One Present of the game: the host's last whole frame goes over it.
 
+#[cfg(feature = "depth")]
+mod depths;
 mod owner;
 mod ui;
 mod window;
@@ -14,13 +16,22 @@ use std::{
 };
 
 use protocol::{Api, Block, Status};
+#[cfg(feature = "world")]
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{GA_ROOT, GetAncestor},
+};
 
+#[cfg(feature = "world")]
+use crate::world::asked;
 use crate::{
     draw::{Frame, Home, Renderer, Scene, Source, Target},
     error::Result,
     input,
     link::{Attach, Link},
 };
+#[cfg(feature = "depth")]
+pub use depths::look;
 use owner::{Owner, Rank};
 use ui::Ui;
 use window::Guess;
@@ -48,6 +59,8 @@ struct Overlay {
 pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) {
     let link = Arc::new(link);
     WINDOW.store(0, Ordering::Release);
+    #[cfg(feature = "world")]
+    asked::reset();
     let features = if cfg!(feature = "world") { Block::WORLD } else { 0 };
     #[cfg(feature = "depth")]
     let features = features | if link.extended().is_some() { Block::DEPTH } else { 0 };
@@ -64,6 +77,8 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
         world: Default::default(),
         errors: 0,
     });
+    #[cfg(feature = "depth")]
+    depths::serve(Some(link.clone()));
     CONNECTED.store(true, Ordering::Release);
     let window = || WINDOW.load(Ordering::Acquire);
     graphics(&link, window());
@@ -72,11 +87,22 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
         graphics(&link, window());
     });
     CONNECTED.store(false, Ordering::Release);
+    #[cfg(feature = "depth")]
+    depths::serve(None);
     OVERLAY.lock().unwrap_or_else(PoisonError::into_inner).take();
 }
 
 pub fn connected() -> bool {
     CONNECTED.load(Ordering::Relaxed)
+}
+
+/// Whether a frame of `window` may be the one drawn into. Of a swap chain older than us it is a guess, and may be none.
+#[cfg(feature = "world")]
+pub fn over(window: HWND) -> bool {
+    let ours = HWND(WINDOW.load(Ordering::Acquire) as *mut _);
+    // SAFETY: a plain query.
+    let root = |window| unsafe { GetAncestor(window, GA_ROOT) };
+    window == ours || window.is_invalid() || ours.is_invalid() || root(window) == root(ours)
 }
 
 /// Before the game destroys what is drawn with or into: waits for a frame under way. `goes`: the renderer too.
@@ -88,6 +114,8 @@ pub fn leave(goes: impl FnOnce(&mut Renderer) -> bool) {
 
 /// The game has another swap chain instead.
 pub fn retire(source: Source) {
+    #[cfg(feature = "world")]
+    asked::retire(source);
     if let Some(overlay) = OVERLAY.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         overlay.owner.forget(source);
     }
@@ -95,7 +123,11 @@ pub fn retire(source: Source) {
 
 /// Never waits for another thread and never lets a panic into the game.
 pub fn draw(target: &Target) {
-    let Ok(mut overlay) = OVERLAY.try_lock() else { return };
+    let Ok(mut overlay) = OVERLAY.try_lock() else {
+        #[cfg(feature = "world")]
+        asked::next(target.frame().source, false);
+        return;
+    };
     let Some(overlay) = overlay.as_mut() else { return };
     if let Err(panic) = catch_unwind(AssertUnwindSafe(|| overlay.present(target))) {
         CONNECTED.store(false, Ordering::Release);
@@ -114,6 +146,8 @@ impl Overlay {
         if !self.owner.takes(frame.source, frame.window, Rank::of(&frame), started) {
             return;
         }
+        #[cfg(feature = "world")]
+        asked::next(frame.source, true);
         let window = if frame.window.is_invalid() { self.guess.of((frame.width, frame.height)) } else { frame.window };
         WINDOW.store(window.0 as isize, Ordering::Release);
         let result = self.try_present(target, &frame);

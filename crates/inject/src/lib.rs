@@ -1,6 +1,7 @@
 //! A DLL into a running process, by `LoadLibraryW` there. An app with a loader of its own does without.
 
 mod exports;
+mod wine;
 
 use std::{
     fs,
@@ -31,7 +32,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, Owned, s, w},
+    core::{BOOL, HSTRING, Owned, PCSTR},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -132,7 +133,9 @@ pub fn load(pid: u32, dll: &Path) -> Result<()> {
     let path: Vec<u16> = path::absolute(dll)?.as_os_str().encode_wide().chain([0]).collect();
     let bytes = size_of_val(&path[..]);
     let access = PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE;
-    let load = load_library(pid)?;
+    let x64 = is_x64(pid)?;
+    let [load] = places(pid, x64, "kernel32.dll", ["LoadLibraryW"])?;
+    let load = load.ok_or("no LoadLibraryW")?;
     // SAFETY: `load` is `LoadLibraryW` there, and takes the path we wrote.
     unsafe {
         let process = Owned::new(OpenProcess(access, false, pid)?);
@@ -142,7 +145,10 @@ pub fn load(pid: u32, dll: &Path) -> Result<()> {
         }
         WriteProcessMemory(*process, remote, path.as_ptr().cast(), bytes, None)?;
         let start = std::mem::transmute::<usize, unsafe extern "system" fn(*mut std::ffi::c_void) -> u32>(load);
-        let thread = Owned::new(CreateRemoteThread(*process, None, 0, Some(start), Some(remote), 0, None)?);
+        let held = wine::hold(pid, x64);
+        let thread = CreateRemoteThread(*process, None, 0, Some(start), Some(remote), 0, None);
+        drop(held);
+        let thread = Owned::new(thread?);
         if WaitForSingleObject(*thread, 10_000).0 != 0 {
             // The thread may still read the path: it stays.
             return Err("the game did not load the DLL in 10 s".into());
@@ -154,19 +160,21 @@ pub fn load(pid: u32, dll: &Path) -> Result<()> {
     }
 }
 
-/// Its address in the process.
-fn load_library(pid: u32) -> Result<usize> {
-    if is_x64(pid)? {
-        // SAFETY: plain calls. kernel32 lies at one address in every process of a kind.
-        let ours = unsafe { GetProcAddress(GetModuleHandleW(w!("kernel32.dll"))?, s!("LoadLibraryW")) };
-        return Ok(ours.ok_or("no LoadLibraryW")? as usize);
+/// Where functions of a DLL of the system's lie in the process.
+fn places<const N: usize>(pid: u32, x64: bool, dll: &str, functions: [&str; N]) -> Result<[Option<usize>; N]> {
+    if x64 {
+        // SAFETY: a plain call. The DLL lies at one address in every process of a kind.
+        let ours = unsafe { GetModuleHandleW(&HSTRING::from(dll))? };
+        // SAFETY: the name ends with a zero.
+        let place = |name: &str| unsafe { GetProcAddress(ours, PCSTR(format!("{name}\0").as_ptr())) };
+        return Ok(functions.map(|name| place(name).map(|function| function as usize)));
     }
-    let base = module(pid, "kernel32.dll")?.ok_or("the game has no kernel32.dll yet")?;
+    let base = module(pid, dll)?.ok_or_else(|| format!("the game has no {dll} yet"))?;
     let mut folder = [0; 260];
     // SAFETY: the length goes with the buffer.
     unsafe { GetSystemWow64DirectoryW(Some(&mut folder)) };
-    let file = fs::read(Path::new(&text(&folder)).join("kernel32.dll"))?;
-    Ok(base + exports::place_of(&file, "LoadLibraryW").ok_or("no LoadLibraryW for 32 bits")?)
+    let file = fs::read(Path::new(&text(&folder)).join(dll))?;
+    Ok(functions.map(|name| exports::place_of(&file, name).map(|place| base + place)))
 }
 
 fn text(name: &[u16]) -> String {
