@@ -4,6 +4,7 @@ The release workflow publishes the section of the tag's version, which must matc
 
 ## [Unreleased]
 
+- A new wire: this DLL goes with `overlay-sdk` 0.2, and refuses an app built with 0.1.
 - `Host::pick` and `Host::picked` give the point of the world under a pixel, out of the game's own depth: Direct3D 11 with MSAA too, Direct3D 12 with either kind of barriers, and Vulkan. Dynamic resolution, generated frames and Unity's upside-down picture are no obstacle. Needs the DLL feature `depth` and the game's camera. Nothing waits for the GPU, and nothing of the game's drawing is looked at before the first request.
 - `World::aim` shows where a mark would go: a ring that wraps the relief under a pixel and stays under it whatever the camera does, with the distance beside it. Past `Aim::reach` it shows nothing: scenery has a depth too. `Host::aim` does the same. `Aim::button` and `Host::hide_button` keep one mouse button out of the game's raw input meanwhile.
 - `overlay-camera` can place a world mark from a screen position and a matching depth sample, including reversed Z.
