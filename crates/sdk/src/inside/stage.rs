@@ -45,10 +45,7 @@ impl Stage {
         let aim = scene.aim.filter(|_| scene.atlas.is_some());
         if self.aim != aim {
             match host.aim(aim.map(aimed)).map_err(Error::from) {
-                Ok(()) => {
-                    host.hide_button(aim.map_or(0, |aim| aim.button))?;
-                    self.aim = aim;
-                }
+                Ok(()) => self.aim = aim,
                 Err(Error::Unsupported(_)) => {}
                 Err(error) => return Err(error.into()),
             }
@@ -84,7 +81,7 @@ fn copy(lens: Option<Lens>, marks: &[Mark]) -> WorldCopy {
     WorldCopy { matrix, flip, marks, ..Default::default() }
 }
 
-fn aimed(Aim { at, edge, line, middle, distance, reach, .. }: Aim) -> overlay_host::Aim {
+fn aimed(Aim { at, edge, line, middle, distance, reach }: Aim) -> overlay_host::Aim {
     let (at, dots) = (at.map(|at| at.min(u16::MAX.into()) as u16), [edge, line, middle]);
     match distance {
         Some(Distance { ends, digits, from, scale }) => overlay_host::Aim { at, dots, ends, digits, from, scale, reach },

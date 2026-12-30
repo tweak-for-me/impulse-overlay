@@ -25,6 +25,7 @@ struct State {
     asked: u32,
     interactive: bool,
     hidden: bool,
+    button: u8,
     changed: bool,
     fresh: bool,
     closed: bool,
@@ -80,6 +81,8 @@ pub struct Order {
     pub ask: Option<u32>,
     /// From captures of the screen.
     pub hidden: bool,
+    /// Hidden from the game.
+    pub button: u8,
     pub scene: Scene,
     /// By others than the overlay's thread, for the app.
     pub told: Vec<Event>,
@@ -153,6 +156,10 @@ impl Desk {
 
     pub fn hide_from_capture(&self, on: bool) {
         self.change(|state| state.hidden = on);
+    }
+
+    pub fn hide_button(&self, button: u8) {
+        self.change(|state| state.button = button);
     }
 
     pub fn close(&self) {
@@ -233,7 +240,8 @@ impl Desk {
         };
         let layers: Vec<_> = state.wishes.iter_mut().filter_map(layer).collect();
         let ask = (interactive && layers.iter().any(|layer| layer.input)).then_some(asked);
-        Order { layers, fresh, ask, hidden: state.hidden, scene: state.scene.clone(), told: mem::take(&mut state.told) }
+        let (scene, told) = (state.scene.clone(), mem::take(&mut state.told));
+        Order { layers, fresh, ask, hidden: state.hidden, button: state.button, scene, told }
     }
 }
 

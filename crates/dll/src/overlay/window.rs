@@ -12,17 +12,19 @@ use windows::{
 };
 
 #[derive(Default)]
-pub struct Guess(Option<(isize, (u32, u32), Instant)>);
+pub struct Guess(Vec<((u32, u32), isize, Instant)>);
 
 impl Guess {
     /// For frames of this size, looked for again once a second.
     pub fn of(&mut self, size: (u32, u32)) -> HWND {
         const FRESH: Duration = Duration::from_secs(1);
-        let (window, ..) = *match &mut self.0 {
-            Some(known) if known.1 == size && known.2.elapsed() < FRESH => known,
-            old => old.insert((window_of(size).0 as isize, size, Instant::now())),
-        };
-        HWND(window as *mut _)
+        self.0.retain(|(.., seen)| seen.elapsed() < FRESH);
+        if let Some(&(_, window, _)) = self.0.iter().find(|(known, ..)| *known == size) {
+            return HWND(window as *mut _);
+        }
+        let window = window_of(size);
+        self.0.push((size, window.0 as isize, Instant::now()));
+        window
     }
 }
 

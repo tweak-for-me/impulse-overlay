@@ -143,12 +143,13 @@ impl Overlay {
     fn present(&mut self, target: &Target) {
         let phase = self.link.block().timings.phase();
         let (started, frame) = (Instant::now(), target.frame());
-        if !self.owner.takes(frame.source, frame.window, Rank::of(&frame), started) {
+        // Before the choice: two windows that are both unknown would pass for one.
+        let window = if frame.window.is_invalid() { self.guess.of((frame.width, frame.height)) } else { frame.window };
+        if !self.owner.takes(frame.source, window, Rank::of(&frame), started) {
             return;
         }
         #[cfg(feature = "world")]
         asked::next(frame.source, true);
-        let window = if frame.window.is_invalid() { self.guess.of((frame.width, frame.height)) } else { frame.window };
         WINDOW.store(window.0 as isize, Ordering::Release);
         let result = self.try_present(target, &frame);
         let (block, took) = (self.link.block(), started.elapsed().as_nanos() as u64);

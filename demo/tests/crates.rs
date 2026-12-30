@@ -24,8 +24,8 @@ const CRATES: &Rows = &[
 ];
 
 const DLL: &Rows = &[
-    ("present", &["overlay", "draw", "process", "error"]),
-    ("overlay", &["draw", "world", "input", "link", "error"]),
+    ("present", &["overlay", "draw", "world", "process", "error"]),
+    ("overlay", &["draw", "world", "input", "link", "process", "error"]),
     ("draw", &["process", "error"]),
     ("world", &["draw", "process"]),
     ("input", &["link", "process", "error"]),

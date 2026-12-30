@@ -48,9 +48,6 @@ pub struct Aim {
     pub distance: Option<Distance>,
     /// Farther from the camera than this, in the game's units, nothing is shown, as in the sky.
     pub reach: f32,
-    /// The mouse button that means "there", by its virtual key, 0 for none. The game's raw input does not tell of it meanwhile, which a
-    /// low-level hook cannot do.
-    pub button: u8,
 }
 
 /// How far the place under an aim is, right of its ring.

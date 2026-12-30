@@ -151,6 +151,10 @@ impl Way for Inside {
         self.host.has_input()
     }
 
+    fn hide_button(&self, button: u8) -> Result<()> {
+        self.host.hide_button(button)
+    }
+
     fn cursor(&self, shape: PCWSTR) -> Result<()> {
         self.host.cursor(shape)
     }

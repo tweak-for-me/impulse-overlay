@@ -92,7 +92,7 @@ fn aimed(world: &World, window: HWND) -> Result<()> {
     // Of the disc without its rim: a dot lies over the one before.
     let dot = Sprite { corner: [5; 2], size: [6; 2], anchor: [3; 2] };
     let distance = Some(Distance { ends: [dot; 2], digits: [dot; 10], from: [0.; 3], scale: [1.; 3] });
-    let aim = |at| world.aim(Some(Aim { at, edge: dot, line: dot, middle: dot, distance, reach: 100., button: 0 }));
+    let aim = |at| world.aim(Some(Aim { at, edge: dot, line: dot, middle: dot, distance, reach: 100. }));
     world.atlas((picture::ATLAS, picture::ATLAS), picture::atlas());
     aim(PIXEL);
     let seen = |at: [u32; 2]| {

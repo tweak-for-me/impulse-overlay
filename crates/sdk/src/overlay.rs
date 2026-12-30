@@ -97,6 +97,12 @@ impl Overlay {
         self.desk.hide_from_capture(on);
     }
 
+    /// Keeps a mouse button, by its virtual key, out of the game's raw input until 0. A low-level hook of the app's, which takes its
+    /// messages, cannot. Only inside the game.
+    pub fn hide_button(&self, button: u8) {
+        self.desk.hide_button(button);
+    }
+
     /// Looks for the game's camera, by the ways `known` from the time before: they ask little and go on in menus too. A search of the
     /// game's memory begins on `start`. `Event::Sight` tells how it goes. Inside,
     /// marks need a DLL built with `world` and picks one with `depth`. Over the game marks may be a frame or two off a camera that
