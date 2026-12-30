@@ -22,8 +22,10 @@ pub use timing::{Publication, Sample, Timings};
 pub use types::{Code, InputEvent, Shader, Shape, Sprite, Stand};
 pub use world::{MAX_MARKS, Mark, World, WorldCopy};
 
-/// The release line, `major.minor`: a host and a DLL of one line understand each other, whatever their patches.
-pub const VERSION: u32 = number(env!("CARGO_PKG_VERSION_MAJOR")) * 1000 + number(env!("CARGO_PKG_VERSION_MINOR"));
+/// The release line, `major.minor`: a host and a DLL of one line understand each other, whatever their patches. The block's size tells apart
+/// builds between releases.
+pub const VERSION: u32 =
+    (number(env!("CARGO_PKG_VERSION_MAJOR")) * 1000 + number(env!("CARGO_PKG_VERSION_MINOR"))) * 1_000_000 + size_of::<Block>() as u32;
 
 const fn number(text: &str) -> u32 {
     match u32::from_str_radix(text, 10) {
