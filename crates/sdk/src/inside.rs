@@ -10,7 +10,7 @@ use std::{
 };
 
 use overlay_host::{Host, Options};
-use types::{Error, InputEvent, Layer};
+use types::{Error, InputEvent, Layer, Shader};
 use windows::{Win32::Graphics::Direct3D11::ID3D11Device, core::PCWSTR};
 
 use crate::{
@@ -31,27 +31,42 @@ type Load = Box<dyn FnOnce() -> Result<()> + Send>;
 type Ready = (String, Load);
 
 /// `impulse_overlay.dll` of `overlay-dll`, built of the same sources as the app.
-pub struct Dll(Box<dyn FnOnce(u32) -> Result<Ready> + Send>);
+pub struct Dll {
+    find: Find,
+    shader: Option<Shader>,
+}
+
+type Find = Box<dyn FnOnce(u32) -> Result<Ready> + Send>;
 
 impl Dll {
+    fn new(find: impl FnOnce(u32) -> Result<Ready> + Send + 'static) -> Self {
+        Self { find: Box::new(find), shader: None }
+    }
+
+    /// What draws the marks with `Stand::Body`, by `overlay-shader`. Without it `World::draws_bodies` is false.
+    pub fn shader(self, shader: Shader) -> Self {
+        Self { shader: Some(shader), ..self }
+    }
+
     /// For 64-bit games. Loads it unless the game has it. A copy, where its folder lets us make one: the game holds the file until it
     /// ends.
     #[cfg(feature = "inject")]
     pub fn at(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        Self(Box::new(move |pid| {
+        Self::new(move |pid| {
             if !overlay_inject::is_x64(pid)? {
                 return Err(Error::Unsupported("a 32-bit game".into()).into());
             }
             file(pid, path)
-        }))
+        })
     }
 
     /// For 32-bit games: the same DLL, built for `i686-pc-windows-msvc`.
     #[cfg(feature = "inject")]
     pub fn or_x86(self, path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        Self(Box::new(move |pid| if overlay_inject::is_x64(pid)? { (self.0)(pid) } else { file(pid, path) }))
+        let x64 = self.find;
+        Self { find: Box::new(move |pid| if overlay_inject::is_x64(pid)? { x64(pid) } else { file(pid, path) }), shader: self.shader }
     }
 
     /// For an app with a loader of its own, which runs on the overlay's thread once the game is this overlay's alone. `name`: the
@@ -62,7 +77,7 @@ impl Dll {
     {
         let name = name.into();
         let load = || load().map_err(Into::into);
-        Self(Box::new(|_| Ok((name, Box::new(load) as Load))))
+        Self::new(|_| Ok((name, Box::new(load) as Load)))
     }
 }
 
@@ -87,12 +102,13 @@ pub struct Inside {
 }
 
 impl Inside {
-    pub fn open(pid: u32, Dll(dll): Dll, alive: &dyn Fn() -> Result<bool>) -> Result<Option<Self>> {
-        let (name, load) = dll(pid)?;
+    pub fn open(pid: u32, Dll { find, shader }: Dll, alive: &dyn Fn() -> Result<bool>) -> Result<Option<Self>> {
+        let (name, load) = find(pid)?;
+        let options = Options { shader, ..Options::default() };
         let first = gpu::id_of(&gpu::adapter(0)?)?;
         let started = Instant::now();
         while alive()? {
-            match Host::with_options(pid, &name, Options::default()) {
+            match Host::with_options(pid, &name, &options) {
                 Ok(host) => {
                     // Only now: a game another host draws in gets no DLL.
                     load()?;
@@ -123,7 +139,8 @@ impl Way for Inside {
 
     fn frame(&self) -> Result<Option<Frame>> {
         let adapter = |known| if known == 0 { self.first } else { known };
-        Ok(self.host.game()?.map(|game| Frame { size: (game.width, game.height), adapter: adapter(game.adapter) }))
+        let bodies = self.host.draws_bodies();
+        Ok(self.host.game()?.map(|game| Frame { size: (game.width, game.height), adapter: adapter(game.adapter), bodies }))
     }
 
     /// The renderer takes the newest picture with each frame of the game.

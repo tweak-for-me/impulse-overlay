@@ -20,7 +20,7 @@ fn of(driver: D3D_DRIVER_TYPE, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<Render
     let mut device = None;
     // SAFETY: the test owns the device and its context.
     unsafe { D3D11CreateDevice(None, driver, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None)? };
-    Renderer::new(device.ok_or_else(Error::empty)?)
+    Renderer::new(device.ok_or_else(Error::empty)?, None)
 }
 
 /// The debug layer is not on every machine.
@@ -65,7 +65,7 @@ struct Pass<'a>(&'a ID3D11DepthStencilView, f32, u32);
 fn frame(renderer: &mut Renderer, passes: &[Pass]) -> Result<Option<String>> {
     let context = renderer.context.clone();
     let mut picker = Picker::new(renderer)?;
-    picker.click = Click::new(SIZE, [1, 1]).ok_or_else(Error::empty)?;
+    picker.click = Click::new(SIZE, [1, 1]).ok_or_else(Error::empty)?.asking(vec![[2, 1]; POINTS]);
     for Pass(view, value, binds) in passes {
         picker.see(view, true);
         // SAFETY: the test owns the context and the view.
@@ -83,7 +83,8 @@ fn read(renderer: &mut Renderer) -> Result<f32> {
     loop {
         if let Some(sample) = renderer.read_depth()? {
             // All of the texture has one depth, and the net is on it.
-            assert!(sample.net.len() >= 48 && sample.net.iter().all(|&value| value == sample.depth), "{sample:?}");
+            let all = || sample.net.iter().chain(sample.points.iter().map(|(_, depth)| depth));
+            assert!(sample.net.len() >= 48 && sample.points.len() == POINTS && all().all(|&value| value == sample.depth), "{sample:?}");
             return Ok(sample.depth);
         }
         assert!(since.elapsed() < Duration::from_secs(1));

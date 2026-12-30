@@ -230,7 +230,7 @@ fn printed(host: &Host, last: u64) -> Result<(Seen, Rect)> {
 #[test]
 fn a_renderer_that_takes_only_pixels_gets_the_layers_too() -> Result<()> {
     let device = gpu::d3d11(adapter()?)?;
-    let mut host = Host::with_options(target(20), "test.dll", Options { force_pixels: true, ..Options::default() })?;
+    let mut host = Host::with_options(target(20), "test.dll", &Options { force_pixels: true, ..Options::default() })?;
     // Direct3D 9 does not say which GPU it is on.
     ready(&host, Api::D3D9, 0);
     let (big, small) = (drawn(&device, (64, 32), 10)?, drawn(&device, (16, 8), 20)?);

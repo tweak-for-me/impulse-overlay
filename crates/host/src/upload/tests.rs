@@ -324,7 +324,7 @@ fn vulkan_import_limits_apply_before_the_first_upload_and_per_size() -> Result<(
 
 #[test]
 fn rejected_d3d11_imports_can_recover_on_both_layers() -> Result<()> {
-    let mut host = Host::with_options(target(10), "test.dll", Options { force_d3d11: true, ..Options::default() })?;
+    let mut host = Host::with_options(target(10), "test.dll", &Options { force_d3d11: true, ..Options::default() })?;
     ready(&host, Api::D3D12, adapter()?);
     let size = (8, 8);
     let pixels = [42; 256];

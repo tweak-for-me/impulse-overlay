@@ -15,7 +15,7 @@ fn build() {
 
 fn cargo(what: &[&str]) {
     let mut cargo = Command::new(env!("CARGO"));
-    cargo.args(["build", "--quiet", "--features", "overlay-dll/depth"]).args(what);
+    cargo.args(["build", "--quiet"]).args(what);
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
     }

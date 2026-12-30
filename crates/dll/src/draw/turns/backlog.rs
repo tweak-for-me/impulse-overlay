@@ -78,7 +78,7 @@ impl Fixture {
         let session = u64::from(std::process::id()) << 32 | tag;
         // SAFETY: zero is the initial state of the protocol.
         let block: protocol::Block = unsafe { std::mem::zeroed() };
-        let batch = Batch { session, layer: 0, surface: 1, size: (8, 8), slot: 0, first: 0, count: 1 };
+        let batch = Batch { session, layer: 0, surface: 1, size: (8, 8), slot: 0, first: 0, count: 1, bodies: 0 };
         let fixture = Self { mapped: Mapped::new(session, 1)?, block, batch };
         assert!(fixture.paint(1)?);
         Ok(fixture)

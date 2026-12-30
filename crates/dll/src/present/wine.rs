@@ -102,16 +102,12 @@ fn around_dxgi(chain: *mut c_void, flags: u32, original: impl FnOnce() -> HRESUL
     around(chain, flags & DXGI_PRESENT_TEST.0 == 0, window, settle::dxgi, look, original)
 }
 
-#[cfg(feature = "depth")]
 fn look(chain: &IDXGISwapChain1) {
     // SAFETY: the game's own swap chain, alive for its Present.
     if let Ok(desc) = unsafe { chain.GetDesc() } {
         overlay::look(&crate::draw::Target::Dxgi(chain, desc, Default::default()));
     }
 }
-
-#[cfg(not(feature = "depth"))]
-fn look(_: &IDXGISwapChain1) {}
 
 unsafe extern "system" fn present9(
     chain: *mut c_void,
@@ -150,7 +146,6 @@ fn around<T: Interface>(
     if IN_PRESENT.replace(true) {
         return original();
     }
-    #[cfg(feature = "depth")]
     if shows {
         crate::draw::depth::presenting(chain as usize);
     }
@@ -166,7 +161,6 @@ fn around<T: Interface>(
     if ours.is_some() && result != S_OK {
         asked::refused();
     }
-    #[cfg(feature = "depth")]
     if shows {
         crate::draw::depth::presented(result == S_OK);
     }

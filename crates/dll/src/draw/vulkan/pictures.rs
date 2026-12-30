@@ -125,7 +125,7 @@ impl Pictures {
 #[test]
 fn a_copy_import_needs_support_for_the_actual_size() -> Result<()> {
     let picture = protocol::Picture::new(protocol::Api::Vulkan, 1, 32, 16);
-    let mut batch = Batch { session: 1, layer: 0, surface: picture.surface, size: (32, 16), slot: 0, first: 0, count: 1 };
+    let mut batch = Batch { session: 1, layer: 0, surface: picture.surface, size: (32, 16), slot: 0, first: 0, count: 1, bodies: 0 };
     let max = Some(vk::Extent3D { width: 32, height: 16, depth: 1 });
     assert!(handle_type(&batch, max)? == vk::ExternalMemoryHandleTypeFlags::D3D11_TEXTURE);
     batch.surface = picture.d3d12().surface;

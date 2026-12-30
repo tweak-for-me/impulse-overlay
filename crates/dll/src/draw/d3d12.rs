@@ -1,11 +1,12 @@
 //! Direct3D 12: a command list of ours on the queue the swap chain presents from.
 
-#[cfg(feature = "depth")]
+mod bodies;
 mod depth;
 mod queue;
 
 use std::mem::{ManuallyDrop, transmute_copy};
 
+use protocol::Shader;
 use windows::{
     Win32::{
         Foundation::{CloseHandle, GENERIC_ALL, HANDLE, RECT},
@@ -23,7 +24,7 @@ use windows::{
 
 use super::{
     pixels::Reads,
-    quad::{INPUTS, MAX_QUADS, PIXEL, Quad, VERTEX},
+    quad::{INPUT, INPUTS, MAX_QUADS, PIXEL, Quad, VERTEX},
     scene::{Batch, Scene, texture_names},
     turns::{PLACES, Surfaces, TURNS, Turns},
 };
@@ -34,6 +35,7 @@ pub struct Renderer {
     queues: queue::Queues,
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
+    pub(super) bodies: Result<bodies::Bodies>,
     /// Of the back buffer.
     format: DXGI_FORMAT,
     targets: ID3D12DescriptorHeap,
@@ -65,7 +67,7 @@ struct Turn {
 
 impl Renderer {
     /// Off the game's thread: discovering the queue layout and compiling the pipeline can both block.
-    pub fn new(device: ID3D12Device, format: DXGI_FORMAT) -> Result<Self> {
+    pub fn new(device: ID3D12Device, format: DXGI_FORMAT, shader: Option<&Shader>) -> Result<Self> {
         let queues = queue::Queues::new(&device)?;
         let heap = |kind, count, flags| D3D12_DESCRIPTOR_HEAP_DESC { Type: kind, NumDescriptors: count, Flags: flags, NodeMask: 0 };
         // SAFETY: live objects of one device.
@@ -88,7 +90,8 @@ impl Renderer {
                 D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             ))?;
             Ok(Self {
-                pipeline: pipeline(&device, &root, format)?,
+                pipeline: pipeline(&device, &root, format, [VERTEX, PIXEL], &INPUTS)?,
+                bodies: bodies::Bodies::new(&device, &root, format, shader),
                 root,
                 queues,
                 format,
@@ -167,18 +170,21 @@ impl Renderer {
             list.SetGraphicsRoot32BitConstants(1, 4, scene.output.0.as_ptr().cast(), 0);
             list.SetDescriptorHeaps(&[Some(self.pictures.clone())]);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            list.IASetVertexBuffers(
-                0,
-                Some(&[D3D12_VERTEX_BUFFER_VIEW {
-                    BufferLocation: self.quads_gpu + (first * size_of::<Quad>()) as u64,
-                    SizeInBytes: (count * size_of::<Quad>()) as u32,
-                    StrideInBytes: size_of::<Quad>() as u32,
-                }]),
-            );
+            let quads = D3D12_VERTEX_BUFFER_VIEW {
+                BufferLocation: self.quads_gpu + (first * size_of::<Quad>()) as u64,
+                SizeInBytes: (count * size_of::<Quad>()) as u32,
+                StrideInBytes: size_of::<Quad>() as u32,
+            };
+            list.IASetVertexBuffers(0, Some(&[quads]));
             for batch in &scene.batches {
                 let mut picture = self.pictures_at;
                 picture.ptr += (self.stride * self.surfaces.place(batch.layer, batch.slot)) as u64;
                 list.SetGraphicsRootDescriptorTable(0, picture);
+                if let Some(bodies) = self.bodies.as_ref().ok().filter(|_| batch.bodies > 0) {
+                    bodies.draw(list, now, scene, batch.bodies);
+                    list.SetPipelineState(&self.pipeline);
+                    list.IASetVertexBuffers(0, Some(&[quads]));
+                }
                 list.DrawInstanced(4, batch.count as u32, 0, batch.first as u32);
             }
             list.ResourceBarrier(&[transition(&buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT)]);
@@ -256,22 +262,29 @@ fn mapped<T>(buffer: &ID3D12Resource) -> Result<*mut T> {
     Ok(at.cast())
 }
 
-fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, format: DXGI_FORMAT) -> Result<ID3D12PipelineState> {
-    let code = |bytes: &'static [u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
-    let input = |(name, offset)| D3D12_INPUT_ELEMENT_DESC {
-        SemanticName: name,
+fn pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    format: DXGI_FORMAT,
+    [vertex, pixel]: [&[u8]; 2],
+    inputs: &[u32],
+) -> Result<ID3D12PipelineState> {
+    let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
+    let input = |(index, &offset)| D3D12_INPUT_ELEMENT_DESC {
+        SemanticName: INPUT,
+        SemanticIndex: index,
         Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
         AlignedByteOffset: offset,
         InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
         InstanceDataStepRate: 1,
         ..Default::default()
     };
-    let inputs = INPUTS.map(input);
+    let inputs: Vec<_> = (0..).zip(inputs).map(input).collect();
     let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
         // SAFETY: a borrowed pointer: the description does not release it.
         pRootSignature: unsafe { transmute_copy(root) },
-        VS: code(VERTEX),
-        PS: code(PIXEL),
+        VS: code(vertex),
+        PS: code(pixel),
         SampleMask: u32::MAX,
         RasterizerState: D3D12_RASTERIZER_DESC { FillMode: D3D12_FILL_MODE_SOLID, CullMode: D3D12_CULL_MODE_NONE, ..Default::default() },
         InputLayout: D3D12_INPUT_LAYOUT_DESC { pInputElementDescs: inputs.as_ptr(), NumElements: inputs.len() as u32 },

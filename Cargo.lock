@@ -106,13 +106,13 @@ name = "demo"
 version = "0.2.0"
 dependencies = [
  "ash",
- "naga",
  "overlay-camera",
  "overlay-gpu",
  "overlay-host",
  "overlay-inject",
  "overlay-scan",
  "overlay-sdk",
+ "overlay-shader",
  "overlay-window",
  "windows",
 ]
@@ -289,9 +289,9 @@ dependencies = [
  "ash",
  "embed-resource",
  "minhook",
- "naga",
  "overlay-camera",
  "overlay-protocol",
+ "overlay-shader",
  "windows",
 ]
 
@@ -346,6 +346,15 @@ dependencies = [
  "overlay-scan",
  "overlay-types",
  "overlay-window",
+ "windows",
+]
+
+[[package]]
+name = "overlay-shader"
+version = "0.2.0"
+dependencies = [
+ "naga",
+ "overlay-types",
  "windows",
 ]
 

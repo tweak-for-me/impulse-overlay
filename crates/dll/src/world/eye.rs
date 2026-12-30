@@ -56,7 +56,6 @@ impl Eye {
     }
 
     /// A bridged or stabilized matrix cannot be paired with a depth sample.
-    #[cfg(feature = "depth")]
     pub fn depth(&mut self, world: &WorldCopy, aspect: f32) -> Option<camera::Depth> {
         if world.matrix == 0 || world.lag != 0 {
             return None;

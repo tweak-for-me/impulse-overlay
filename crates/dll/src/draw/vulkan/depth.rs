@@ -10,7 +10,7 @@ use ash::{
     vk::{self, Handle},
 };
 
-use super::Renderer;
+use super::{Renderer, mapped::Mapped};
 use crate::{
     draw::depth::{Click, Place, Sample, Slot, Texel, Written},
     error::{Error, Result},
@@ -26,9 +26,7 @@ static PICKER: Slot<Picker> = Slot::new();
 struct Picker {
     device: Arc<Device>,
     /// `Written::PLACES`.
-    read: vk::Buffer,
-    memory: vk::DeviceMemory,
-    read_at: *mut u32,
+    read: Mapped<u32>,
     /// Behind the frame's lists.
     fence: vk::Fence,
     sent: bool,
@@ -91,40 +89,26 @@ impl Renderer {
 
 impl Picker {
     fn new(device: &Arc<Device>, gpu: &Gpu) -> Result<Self> {
-        // Whatever fails, what was made goes with it.
-        let mut made = Self {
+        // Read from memory of another kind it takes a hundred times longer.
+        let cached = vk::MemoryPropertyFlags::HOST_CACHED;
+        let read = Mapped::new(device, gpu, Written::PLACES, vk::BufferUsageFlags::TRANSFER_DST, cached)?;
+        // SAFETY: a live device.
+        let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }.map_err(error)?;
+        Ok(Self {
             device: device.clone(),
-            read: vk::Buffer::null(),
-            memory: vk::DeviceMemory::null(),
-            read_at: std::ptr::null_mut(),
-            fence: vk::Fence::null(),
+            read,
+            fence,
             sent: false,
             click: Click::default(),
             written: Written::default(),
             drawn: Vec::new(),
             takes: BTreeMap::new(),
-        };
-        // SAFETY: a live device; every description lives through its call.
-        unsafe {
-            let desc = vk::BufferCreateInfo::default().size((Written::PLACES * 4) as u64).usage(vk::BufferUsageFlags::TRANSFER_DST);
-            made.read = device.create_buffer(&desc, None).map_err(error)?;
-            let needs = device.get_buffer_memory_requirements(made.read);
-            let mapped = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-            // Read from another it takes a hundred times longer.
-            let cached = gpu.memory_type(needs.memory_type_bits, mapped | vk::MemoryPropertyFlags::HOST_CACHED);
-            let kind = cached.or_else(|_| gpu.memory_type(needs.memory_type_bits, mapped))?;
-            let desc = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind);
-            made.memory = device.allocate_memory(&desc, None).map_err(error)?;
-            device.bind_buffer_memory(made.read, made.memory, 0).map_err(error)?;
-            made.read_at = device.map_memory(made.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(error)?.cast();
-            made.fence = device.create_fence(&vk::FenceCreateInfo::default(), None).map_err(error)?;
-        }
-        Ok(made)
+        })
     }
 
     fn open(&mut self, click: Click) {
         // SAFETY: ours, as large.
-        unsafe { self.written.next(self.read_at) };
+        unsafe { self.written.next(self.read.at) };
         (self.click, self.sent) = (click.after(std::mem::take(&mut self.click)), false);
         self.drawn.clear();
     }
@@ -139,7 +123,7 @@ impl Picker {
             return Ok(None);
         }
         // SAFETY: ours, as large.
-        Ok(unsafe { self.written.scene(self.read_at) })
+        Ok(unsafe { self.written.scene(&self.click, self.read.at) })
     }
 
     /// The game is about to be done writing the image: `part` of it is still in the layout `now`.
@@ -176,15 +160,15 @@ impl Picker {
                 .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
                 .image_extent(vk::Extent3D { width, height: 1, depth: 1 })
         };
-        let regions: Vec<_> = Written::copies(spot).map(region).collect();
+        let regions: Vec<_> = Written::copies(&self.click, spot).map(region).collect();
         let (all, copy, host) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST);
         let none = vk::DependencyFlags::empty();
         let (before, after) = (turn(now, source, any, read), turn(source, now, read, any));
         // SAFETY: the game's list, outside a render pass as its own barrier was, and live objects of its device.
         unsafe {
             self.device.cmd_pipeline_barrier(list, all, copy, none, &[ours(write)], &[], &[before]);
-            self.device.cmd_copy_image_to_buffer(list, image, source, self.read, &regions);
-            self.device.cmd_fill_buffer(list, self.read, last as u64 * 4, 4, number);
+            self.device.cmd_copy_image_to_buffer(list, image, source, self.read.buffer, &regions);
+            self.device.cmd_fill_buffer(list, self.read.buffer, last as u64 * 4, 4, number);
             self.device.cmd_pipeline_barrier(list, copy, all | host, none, &[ours(vk::AccessFlags::HOST_READ)], &[], &[after]);
         }
         Some(())
@@ -221,11 +205,7 @@ impl Picker {
 
 impl Drop for Picker {
     fn drop(&mut self) {
-        // SAFETY: ours, and the game is done with its device; null is allowed.
-        unsafe {
-            self.device.destroy_fence(self.fence, None);
-            self.device.destroy_buffer(self.read, None);
-            self.device.free_memory(self.memory, None);
-        }
+        // SAFETY: ours, and the game is done with its device.
+        unsafe { self.device.destroy_fence(self.fence, None) };
     }
 }

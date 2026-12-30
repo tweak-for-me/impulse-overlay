@@ -1,9 +1,9 @@
 //! What draws into a frame, by the API of the game.
 
-use std::{mem::ManuallyDrop, thread::JoinHandle};
+use std::{mem::ManuallyDrop, sync::Arc, thread::JoinHandle};
 
 use ash::vk;
-use protocol::{Api, Block};
+use protocol::{Api, Block, Shader};
 use windows::{
     Win32::{
         Foundation::LUID,
@@ -16,7 +16,6 @@ use windows::{
     core::Interface,
 };
 
-#[cfg(feature = "depth")]
 use super::depth::{Click, Sample};
 use super::{
     Target, d3d9, d3d11, d3d12, opengl,
@@ -65,7 +64,9 @@ impl<U: Clone + Send + 'static, R: Send + 'static> Coming<U, R> {
 }
 
 impl Renderer {
-    pub fn new(target: &Target) -> Result<Self> {
+    /// `shader`: of the bodies. One the driver refuses costs only them.
+    pub fn new(target: &Target, shader: Option<&Arc<Shader>>) -> Result<Self> {
+        let shader = shader.cloned();
         match target {
             Target::OpenGl(image) => opengl::Renderer::new(image).map(Self::OpenGl),
             Target::D3D9(image) => d3d9::Renderer::new(image).map(Box::new).map(Self::D3D9),
@@ -73,13 +74,15 @@ impl Renderer {
             Target::Dxgi(chain, desc, _) => unsafe {
                 if let Ok(device) = chain.GetDevice::<ID3D12Device>() {
                     let of = (device, plain(desc.BufferDesc.Format));
-                    return Ok(Self::D3D12Coming(Coming::new(of, |(device, format)| d3d12::Renderer::new(device, format))));
+                    return Ok(Self::D3D12Coming(Coming::new(of, move |(device, format)| {
+                        d3d12::Renderer::new(device, format, shader.as_deref())
+                    })));
                 }
-                d3d11::Renderer::new(chain.GetDevice::<ID3D11Device>()?).map(Box::new).map(Self::D3D11)
+                d3d11::Renderer::new(chain.GetDevice::<ID3D11Device>()?, shader.as_deref()).map(Box::new).map(Self::D3D11)
             },
             Target::Vulkan(image) => {
                 let driver = image.driver;
-                Ok(Self::VulkanComing(Coming::new(image.used(), move |of| vulkan::Renderer::new(driver, of))))
+                Ok(Self::VulkanComing(Coming::new(image.used(), move |of| vulkan::Renderer::new(driver, of, shader.as_deref()))))
             }
         }
     }
@@ -124,6 +127,17 @@ impl Renderer {
         let ready = made.is_some();
         made.into_iter().for_each(|made| *self = made);
         Ok(ready)
+    }
+
+    /// Why no body is drawn, if so.
+    pub fn bodiless(&self) -> Option<String> {
+        let why = match self {
+            Self::D3D11(renderer) => renderer.bodies.as_ref().err(),
+            Self::D3D12(renderer) => renderer.bodies.as_ref().err(),
+            Self::Vulkan(renderer) => renderer.bodies.as_ref().err(),
+            _ => return Some("none with this API".into()),
+        };
+        why.map(Error::to_string)
     }
 
     /// Still made on a thread of its own.
@@ -186,7 +200,6 @@ impl Renderer {
     }
 
     /// Has the game's depth of the next frame looked for. False when it is too early to ask.
-    #[cfg(feature = "depth")]
     pub fn open_depth(&mut self, click: Click) -> Result<bool> {
         match self {
             Self::D3D11(renderer) => renderer.open_depth(click),
@@ -197,7 +210,6 @@ impl Renderer {
     }
 
     /// In the Present that ends the frame. Why there is none, if so.
-    #[cfg(feature = "depth")]
     pub fn close_depth(&mut self, target: &Target) -> Result<Option<String>> {
         match (self, target) {
             (Self::D3D11(renderer), _) => renderer.close_depth(),
@@ -208,7 +220,6 @@ impl Renderer {
     }
 
     /// None until the GPU is done.
-    #[cfg(feature = "depth")]
     pub fn read_depth(&mut self) -> Result<Option<Sample>> {
         match self {
             Self::D3D11(renderer) => renderer.read_depth(),

@@ -82,7 +82,6 @@ fn around(chain: *mut c_void, flags: u32, original: impl FnOnce() -> HRESULT) ->
     if IN_PRESENT.replace(true) {
         return original();
     }
-    #[cfg(feature = "depth")]
     if flags & DXGI_PRESENT_TEST.0 == 0 {
         crate::draw::depth::presenting(chain as usize);
     }
@@ -94,9 +93,8 @@ fn around(chain: *mut c_void, flags: u32, original: impl FnOnce() -> HRESULT) ->
         overlay::draw(&Target::Dxgi(chain, desc, space::of(chain, desc.BufferDesc.Format)));
     }
     let result = original();
-    #[cfg(feature = "depth")]
     if flags & DXGI_PRESENT_TEST.0 == 0 {
-        crate::draw::depth::presented(result.0 == 0);
+        crate::draw::depth::presented(result.is_ok());
     }
     // The game makes a new device right after.
     if result.is_err() && overlay::connected() {

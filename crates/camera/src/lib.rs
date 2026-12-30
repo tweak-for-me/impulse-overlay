@@ -145,6 +145,21 @@ impl Clip {
         (w > 1e-3).then(|| [(1. + x / w) * 0.5, (1. + vertical(flip) * y / w) * 0.5])
     }
 
+    /// From the camera to a point, as exact as `project` is.
+    pub fn to(&self, point: Vec3) -> Vec3 {
+        let [x, y, w] = [0, 1, 3].map(|i| dot(axis(self.part(i)), point) + self.part(i)[3]);
+        let [right, up, forward] = self.axes();
+        let (x, y) = (x / dot(right, right), y / dot(up, up));
+        [0, 1, 2].map(|i| forward[i] * w + right[i] * x + up[i] * y)
+    }
+
+    /// How much of the world the picture holds from bottom to top, as deep as a point is. `None` behind the camera.
+    pub fn high(&self, point: Vec3) -> Option<f32> {
+        let [x, y, z, w] = self.part(3);
+        let deep = dot([x, y, z], point) + w;
+        (deep > 1e-3).then(|| 2. * deep * self.tall())
+    }
+
     /// Where the camera is.
     pub fn eye(&self) -> Vec3 {
         let (x, y, w) = (self.part(0), self.part(1), self.part(3));
@@ -158,7 +173,7 @@ impl Clip {
     }
 
     /// Right and up by the lens, and forward. Square to each other in a `Camera`'s.
-    fn axes(&self) -> [Vec3; 3] {
+    pub fn axes(&self) -> [Vec3; 3] {
         [0, 1, 3].map(|i| axis(self.part(i)))
     }
 }

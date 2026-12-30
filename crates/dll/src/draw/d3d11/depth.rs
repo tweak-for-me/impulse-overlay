@@ -18,7 +18,7 @@ use windows::{
 
 use super::{Locked, Renderer};
 use crate::{
-    draw::depth::{Click, Net, SIDE, Sample, Slot, Spot},
+    draw::depth::{Click, Net, POINTS, SIDE, Sample, Slot, Spot},
     error::{Error, Result},
 };
 
@@ -26,13 +26,17 @@ use crate::{
 const PICK: [&[u8]; 2] =
     [include_bytes!(concat!(env!("OUT_DIR"), "/pick.dxbc")), include_bytes!(concat!(env!("OUT_DIR"), "/pick_sample.dxbc"))];
 const MOST: usize = 256;
+/// The net, the click's own texel, its points.
+const ROWS: usize = SIDE + 1 + POINTS / SIDE;
+/// As the shader has it: its texel, the net's corner and step, a gap, its points.
+type Cursor = [[u32; 2]; 4 + POINTS];
 
 static PICKER: Slot<Picker> = Slot::new();
 
 pub struct Picker {
     device: ID3D11Device,
     context: ID3D11DeviceContext1,
-    lock: ID3D11Multithread,
+    lock: Option<ID3D11Multithread>,
     /// The renderer's: a draw of its sets none of what we do.
     state: ID3DDeviceContextState,
     shaders: [ID3D11ComputeShader; 2],
@@ -193,13 +197,15 @@ impl Picker {
                 context.CopySubresourceRegion(&copy, 0, 0, 0, 0, texture, slice * desc.MipLevels, None);
             }
             let Net { corner, step, .. } = spot.net();
-            let cursor = [spot.texel, corner, [step, 0], [0; 2]];
+            let mut cursor: Cursor = [[0; 2]; _];
+            cursor[..3].copy_from_slice(&[spot.texel, corner, [step, 0]]);
+            cursor[4..].iter_mut().zip(self.click.texels(spot)).for_each(|(place, texel)| *place = texel);
             context.UpdateSubresource(&self.cursor, 0, None, cursor.as_ptr().cast(), 0, 0);
             context.CSSetShader(&self.shaders[usize::from(samples > 1)], None);
             context.CSSetConstantBuffers(0, Some(&[Some(self.cursor.clone())]));
             context.CSSetShaderResources(0, Some(&[Some(view)]));
             context.CSSetUnorderedAccessViews(0, 1, Some(&Some(self.write.clone())), None);
-            context.Dispatch(1, SIDE as u32 + 1, 1);
+            context.Dispatch(1, ROWS as u32, 1);
             context.CSSetShaderResources(0, Some(&[None]));
             context.CSSetUnorderedAccessViews(0, 1, Some(&None), None);
             context.CopyResource(&self.read, &self.output);
@@ -219,7 +225,7 @@ impl Picker {
                 result => result?,
             }
             let value = |column, row| data.pData.byte_add(row * data.RowPitch as usize).cast::<f32>().add(column).read_unaligned();
-            let sample = self.best.spot.sample(value(0, SIDE), value);
+            let sample = self.click.sample(self.best.spot, value(0, SIDE), value, |at| value(at % SIDE, SIDE + 1 + at / SIDE));
             self.context.Unmap(&self.read, 0);
             Ok(Some(sample))
         }
@@ -229,8 +235,7 @@ impl Picker {
         let device = &renderer.device;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: SIDE as u32,
-            // The click's own is below the net.
-            Height: SIDE as u32 + 1,
+            Height: ROWS as u32,
             ArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_R32_FLOAT,
@@ -240,7 +245,11 @@ impl Picker {
         let output = texture(device, D3D11_TEXTURE2D_DESC { BindFlags: D3D11_BIND_UNORDERED_ACCESS.0 as u32, ..desc })?;
         let read =
             texture(device, D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc })?;
-        let constants = D3D11_BUFFER_DESC { ByteWidth: 32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+        let constants = D3D11_BUFFER_DESC {
+            ByteWidth: size_of::<Cursor>() as u32,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
         let (mut cursor, mut write) = (None, None);
         let shader = |code: &[u8]| {
             let mut shader = None;

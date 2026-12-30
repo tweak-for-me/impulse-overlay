@@ -194,7 +194,7 @@ fn a_repainted_slot_needs_a_new_publication() {
         for shared in [false, true] {
             let picture = protocol::Picture::new(api, 1, 1, 1);
             let picture = if shared { picture.shared(api) } else { picture };
-            let batch = Batch { session: 1, layer: 0, surface: picture.surface, slot: 0, first: 0, count: 1, size: (1, 1) };
+            let batch = Batch { session: 1, layer: 0, surface: picture.surface, slot: 0, first: 0, count: 1, bodies: 0, size: (1, 1) };
             let Some(bytes) = pixels::size(batch.size, batch.surface) else { panic!() };
             let mut storage = vec![0u64; bytes.div_ceil(8)];
             // SAFETY: one aligned, zeroed mapping, no other users.

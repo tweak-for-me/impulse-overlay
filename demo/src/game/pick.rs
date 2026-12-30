@@ -123,10 +123,7 @@ impl Walk {
         pump(false);
         // A two-frame cycle could hide a two-frame readback lag.
         self.ahead = if self.ahead >= 20. { 16. } else { self.ahead + 0.25 };
-        let ([x, y], [w, h]) = (PIXEL.map(|v| v as f32), [FIXED.0, FIXED.1].map(|v| v as f32));
-        let ray = [1., (2. * x + 1. - w) / w, (h - 2. * y - 1.) / w];
-        let at = [0, 1, 2].map(|i| POINT[i] - self.ahead * ray[i]);
-        let mut matrix = Pose { at, turn: [0.; 3], fov: 90. }.matrix(w / h);
+        let mut matrix = Pose { at: along(-self.ahead), turn: [0.; 3], fov: 90. }.matrix(FIXED.0 as f32 / FIXED.1 as f32);
         if self.upside_down {
             matrix.iter_mut().skip(1).step_by(4).for_each(|y| *y = -*y);
         }
@@ -139,6 +136,13 @@ impl Walk {
     pub fn depth(&self) -> f32 {
         self.camera[14] / self.ahead
     }
+}
+
+/// Under the pixel wherever the camera is, that much deeper than `POINT`.
+pub fn along(deeper: f32) -> [f32; 3] {
+    let ([x, y], [w, h]) = (PIXEL.map(|v| v as f32), [FIXED.0, FIXED.1].map(|v| v as f32));
+    let ray = [1., (2. * x + 1. - w) / w, (h - 2. * y - 1.) / w];
+    [0, 1, 2].map(|i| POINT[i] + deeper * ray[i])
 }
 
 /// Around the pixel.

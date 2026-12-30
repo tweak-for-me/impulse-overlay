@@ -2,7 +2,7 @@
 
 use std::array::from_fn;
 
-use super::Spot;
+use super::{Click, Spot};
 
 /// Of the net, in its texels.
 pub const SIDE: usize = 64;
@@ -29,6 +29,13 @@ pub struct Sample {
     pub sides: [usize; 2],
     /// Row after row.
     pub net: Vec<f32>,
+    /// The centre and the depth of each of the click's points.
+    pub points: Vec<([f32; 2], f32)>,
+}
+
+/// Both ends are for what nothing was drawn to.
+pub fn shows(depth: f32) -> bool {
+    (f32::MIN_POSITIVE..1.).contains(&depth)
 }
 
 impl Spot {
@@ -43,19 +50,31 @@ impl Spot {
     /// `net`: of a column and a row.
     pub fn sample(self, depth: f32, net: impl Fn(usize, usize) -> f32) -> Sample {
         let Net { corner, sides, step } = self.net();
-        let centre = |texel: [u32; 2]| from_fn(|i| (texel[i] as f32 + 0.5) / self.size[i] as f32);
         let sides = sides.map(|side| side as usize);
         Sample {
-            at: centre(self.texel),
+            at: self.centre(self.texel),
             depth,
-            corner: centre(corner),
+            corner: self.centre(corner),
             step: self.size.map(|side| step as f32 / side as f32),
             sides,
             net: (0..sides[1])
                 .flat_map(|row| (0..sides[0]).map(move |column| (column, row)))
                 .map(|(column, row)| net(column, row))
                 .collect(),
+            points: Vec::new(),
         }
+    }
+
+    fn centre(self, texel: [u32; 2]) -> [f32; 2] {
+        from_fn(|i| (texel[i] as f32 + 0.5) / self.size[i] as f32)
+    }
+}
+
+impl Click {
+    /// `point`: the depth of its point with that number.
+    pub fn sample(&self, spot: Spot, depth: f32, net: impl Fn(usize, usize) -> f32, point: impl Fn(usize) -> f32) -> Sample {
+        let points = self.texels(spot).enumerate().map(|(at, texel)| (spot.centre(texel), point(at))).collect();
+        Sample { points, ..spot.sample(depth, net) }
     }
 }
 
@@ -63,6 +82,7 @@ impl Sample {
     /// Of a texture whose top is the screen's bottom.
     pub fn turned(mut self) -> Self {
         (self.at[1], self.corner[1], self.step[1]) = (1. - self.at[1], 1. - self.corner[1], -self.step[1]);
+        self.points.iter_mut().for_each(|([_, y], _)| *y = 1. - *y);
         self
     }
 }

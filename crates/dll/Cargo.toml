@@ -10,19 +10,13 @@ name = "impulse_overlay"
 crate-type = ["cdylib"]
 doctest = false
 
-[features]
-# Marks: the game's camera and the places of things, read in each frame drawn. Off, no memory of the game's own is read.
-world = ["dep:camera"]
-# The point under a pixel, out of the game's own depth. Off until the first click.
-depth = ["world"]
-
 [lints]
 workspace = true
 
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
 minhook = "0.9"
-camera = { workspace = true, optional = true }
+camera.workspace = true
 protocol.workspace = true
 windows = { workspace = true, features = [
     "Gaming_Input",
@@ -57,9 +51,9 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+overlay-shader.workspace = true
 windows = { workspace = true, features = ["Win32_System_Kernel"] }
 
 [build-dependencies]
 embed-resource = "3"
-naga = { version = "31", features = ["wgsl-in", "spv-out"] }
-windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"] }
+overlay-shader.workspace = true

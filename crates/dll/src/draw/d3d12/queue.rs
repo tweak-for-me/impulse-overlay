@@ -128,7 +128,8 @@ fn pending_discovery_skips_a_frame_and_never_locks_a_ready_renderer() -> Result<
     let mut scene = Scene::default();
     let release = hold_cache();
     let _bootstrap = d3d12_chain()?;
-    let mut renderer = Renderer::new(&target)?;
+    let shader = std::sync::Arc::new(crate::draw::body::sample()?);
+    let mut renderer = Renderer::new(&target, Some(&shader))?;
     assert_eq!(renderer.home(&target)?.api, protocol::Api::D3D12);
     assert!(!renderer.ready()? && !renderer.draw(&target, &mut scene, &block)?);
     assert!(renderer.coming());
@@ -138,6 +139,7 @@ fn pending_discovery_skips_a_frame_and_never_locks_a_ready_renderer() -> Result<
         assert!(started.elapsed() < limit);
         thread::yield_now();
     }
+    assert_eq!(renderer.bodiless(), None);
     let release = hold_cache();
     assert!(!renderer.draw(&target, &mut scene, &block)?);
     let Renderer::D3D12(ready) = &mut renderer else { panic!("wrong renderer") };

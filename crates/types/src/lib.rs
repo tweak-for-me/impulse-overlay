@@ -2,9 +2,13 @@
 
 mod error;
 mod rect;
+mod shader;
+mod shape;
 
 pub use error::Error;
 pub use rect::Rect;
+pub use shader::{Code, Shader};
+pub use shape::{Shape, Stand};
 
 /// A window message, a mouse's place in pixels of the game's frame, the wheel's too. A double click is two presses. A button let go
 /// outside the window is only told of by the next move, which comes without it.

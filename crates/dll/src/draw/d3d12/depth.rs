@@ -162,7 +162,7 @@ impl Picker {
             u64::MAX => Err(windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED).into()),
             done if done < self.submitted => Ok(None),
             // SAFETY: ours, as large.
-            _ => Ok(unsafe { self.written.scene(self.read_at) }),
+            _ => Ok(unsafe { self.written.scene(&self.click, self.read_at) }),
         }
     }
 
@@ -207,7 +207,7 @@ impl Picker {
             let depth = D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 };
             list.CopyTextureRegion(&to, 0, 0, 0, &location(texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, depth), None);
             list.ResourceBarrier(&[transition(&whole, target, source)]);
-            for (word, texel_at, count) in Written::copies(spot) {
+            for (word, texel_at, count) in Written::copies(&self.click, spot) {
                 list.CopyBufferRegion(&self.read, (room + word) as u64 * 4, &whole, from(texel_at), u64::from(count) * texel.bytes());
             }
             list.CopyBufferRegion(&self.read, last as u64 * 4, &self.numbers, u64::from(number) * 4, 4);

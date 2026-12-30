@@ -17,7 +17,7 @@ static WHITE: AtomicU32 = AtomicU32::new(DEFAULT_WHITE.to_bits());
 static NEEDED: AtomicBool = AtomicBool::new(false);
 
 /// One register in both shaders: transfer, white in nits, padding.
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Output(pub [u32; 4]);
 
 impl Output {

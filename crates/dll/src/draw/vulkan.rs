@@ -1,7 +1,8 @@
 //! Vulkan: our list goes on the queue the game presents from, between its last work and the Present.
 
-#[cfg(feature = "depth")]
+mod bodies;
 pub mod depth;
+mod mapped;
 mod pictures;
 mod pipeline;
 mod renderer;

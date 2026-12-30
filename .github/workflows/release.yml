@@ -26,9 +26,9 @@ jobs:
         run: |
           rustup target add i686-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --release --locked -p overlay-dll --features depth --target x86_64-pc-windows-msvc
+          cargo build --release --locked -p overlay-dll --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --release --locked -p overlay-dll --features depth --target i686-pc-windows-msvc
+          cargo build --release --locked -p overlay-dll --target i686-pc-windows-msvc
 
       - name: Publish
         shell: pwsh

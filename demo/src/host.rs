@@ -13,8 +13,9 @@ pub fn attach(pid: u32) -> Result<Host> {
     let options = Options {
         force_pixels: std::env::var_os("IMPULSE_PIXELS").is_some(),
         force_d3d11: std::env::var_os("IMPULSE_D3D11_UPLOAD").is_some(),
+        shader: None,
     };
-    let host = Host::with_options(pid, &file, options)?;
+    let host = Host::with_options(pid, &file, &options)?;
     if !overlay_inject::has_module(pid, &file)? {
         overlay_inject::load(pid, &dll)?;
     }

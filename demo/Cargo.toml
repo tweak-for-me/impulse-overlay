@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [build-dependencies]
-naga = { version = "31", features = ["wgsl-in", "spv-out"] }
+overlay-shader.workspace = true
 
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }

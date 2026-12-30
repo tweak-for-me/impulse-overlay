@@ -1,7 +1,8 @@
-//! The app's clicks, and those of an aim one after another: the depth and the camera of one frame. The GPU gives the depth a few frames
-//! later.
+//! The app's clicks, those of an aim one after another, and between them what the marks stand behind: the depth and the camera of one
+//! frame. The GPU gives the depth a few frames later.
 
 use std::{
+    collections::BTreeMap,
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -10,9 +11,15 @@ use std::{
 };
 
 use camera::Depth;
-use protocol::{Block, Extended, Pick, Request};
+use protocol::{Block, Pick, Request};
 
-use super::{World, asked::MOST, relief::Relief, ring::Ring};
+use super::{
+    World,
+    asked::MOST,
+    relief::Relief,
+    ring::Ring,
+    walls::{Key, Walls},
+};
 use crate::draw::{
     Frame, Renderer, Source, Target,
     depth::{Click, Watched},
@@ -28,8 +35,14 @@ static APART: AtomicBool = AtomicBool::new(false);
 static ALONE: AtomicBool = AtomicBool::new(false);
 /// Whether the other would have looked by now.
 static HEARS: AtomicBool = AtomicBool::new(false);
-/// What it found under the aim, for the one that shows.
-static FOUND: Mutex<Option<Option<Relief>>> = Mutex::new(None);
+/// For the one that shows.
+static FOUND: Mutex<Found> = Mutex::new(Found { relief: None, covered: BTreeMap::new() });
+
+struct Found {
+    /// Under the aim.
+    relief: Option<Option<Relief>>,
+    covered: BTreeMap<Key, bool>,
+}
 
 /// None: not known yet.
 pub fn apart(looks: Option<bool>) {
@@ -42,12 +55,12 @@ pub fn hears() {
     HEARS.store(true, Relaxed);
 }
 
-/// Before the other shows the ring.
-pub(super) fn found(ring: &mut Ring) {
-    if APART.load(Relaxed)
-        && let Some(relief) = FOUND.lock().unwrap_or_else(PoisonError::into_inner).take()
-    {
-        ring.lies(relief);
+/// Before the other shows them.
+pub(super) fn found(ring: &mut Ring, walls: &mut Walls) {
+    if APART.load(Relaxed) {
+        let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+        found.relief.take().into_iter().for_each(|relief| ring.lies(relief));
+        walls.stand(std::mem::take(&mut found.covered));
     }
 }
 
@@ -64,13 +77,15 @@ struct View {
 enum Ask {
     Host(Request),
     Aim([u32; 2]),
+    Walls,
 }
 
 impl Ask {
-    fn pixel(self) -> [u32; 2] {
+    fn pixel(self, size: [u32; 2]) -> [u32; 2] {
         match self {
             Self::Host(request) => request.pixel(),
             Self::Aim(pixel) => pixel,
+            Self::Walls => size.map(|side| side / 2),
         }
     }
 }
@@ -107,18 +122,24 @@ impl World {
     }
 
     /// For the one that looks alone, once per frame. Whether someone waits for it.
-    pub fn awaited(&mut self, extended: &Extended, size: [u32; 2]) -> bool {
-        self.aim(&extended.aiming, size);
-        extended.block.world.read(&mut self.version, &mut self.copy);
-        let awaited = extended.picks.pending().is_some() || self.ring.aimed().is_some() || self.picking.is_some();
+    pub fn awaited(&mut self, block: &Block, size: [u32; 2]) -> bool {
+        self.aim(&block.aiming, size);
+        self.read(block);
+        self.places.see(&self.copy);
+        let awaited = block.picks.pending().is_some() || self.ring.aimed().is_some() || self.picking.is_some() || self.walls.due();
         self.eye.see(&self.copy, size[0] as f32 / size[1] as f32, awaited);
         awaited
     }
 
+    /// Whether to keep the renderer until the next look.
+    pub fn looks_soon(&self) -> bool {
+        self.walls.soon()
+    }
+
     /// Once per frame, after `show`. Whether the host has its answer.
-    pub fn look(&mut self, Extended { block, picks, .. }: &Extended, frame: &Frame, target: &Target, renderer: &mut Renderer) -> bool {
+    pub fn look(&mut self, block: &Block, frame: &Frame, target: &Target, renderer: &mut Renderer) -> bool {
         let looks = self.looks();
-        let ask = picks.pending().map(Ask::Host).or(self.ring.aimed().map(Ask::Aim));
+        let ask = block.picks.pending().map(Ask::Host).or(self.ring.aimed().map(Ask::Aim)).or(self.walls.due().then_some(Ask::Walls));
         let Some(ask) = ask.filter(|_| looks) else {
             // An aim taken away: the renderer holds textures of the game.
             if let Some(Picking { step: Step::Watching(_), .. }) = self.picking.take() {
@@ -127,9 +148,13 @@ impl World {
             return false;
         };
         let Some(answer) = self.pick(block, ask, frame, target, renderer) else { return false };
+        let seen = matches!(answer, Pick::Point(_) | Pick::Clear | Pick::Changed);
+        if !seen {
+            self.stand(self.walls.none());
+        }
         match ask {
             Ask::Host(request) => {
-                picks.answer(request, answer);
+                block.picks.answer(request, answer);
                 true
             }
             Ask::Aim(_) => {
@@ -139,6 +164,10 @@ impl World {
                 }
                 // At once the next: the relief is three frames old at best.
                 self.pick(block, ask, frame, target, renderer);
+                false
+            }
+            Ask::Walls => {
+                self.walls.rest(seen || answer == Pick::NoCamera);
                 false
             }
         }
@@ -159,12 +188,21 @@ impl World {
 
     fn lies(&mut self, relief: Option<Relief>) {
         if self.eye.asks {
-            *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = Some(relief);
+            FOUND.lock().unwrap_or_else(PoisonError::into_inner).relief = Some(relief);
         } else {
             self.ring.lies(relief);
         }
     }
 
+    fn stand(&mut self, covered: Vec<(Key, bool)>) {
+        if self.eye.asks {
+            FOUND.lock().unwrap_or_else(PoisonError::into_inner).covered.extend(covered);
+        } else {
+            self.walls.stand(covered);
+        }
+    }
+
+    /// For `Ask::Walls` a depth of any kind is `Pick::Clear`.
     fn pick(&mut self, block: &Block, ask: Ask, frame: &Frame, target: &Target, renderer: &mut Renderer) -> Option<Pick> {
         let (Source::Dxgi(chain) | Source::Vulkan(chain) | Source::OpenGl(chain) | Source::D3D9(chain)) = frame.source;
         let size = [frame.width, frame.height];
@@ -202,6 +240,11 @@ impl World {
                 }
                 Ok(Some(sample)) => {
                     let sample = if upside_down { sample.turned() } else { sample };
+                    let covered = self.walls.tell(&projection, &sample);
+                    self.stand(covered);
+                    if ask == Ask::Walls {
+                        return Some(Pick::Clear);
+                    }
                     let answer = surface(&projection, sample.at, sample.depth);
                     if matches!((ask, &answer), (Ask::Aim(_), Pick::Point(_))) {
                         self.lies(Some(Relief::new(projection, sample)));
@@ -217,11 +260,18 @@ impl World {
         if miss.is_some() && now.since.elapsed() > LIMIT {
             return miss;
         }
-        let [x, mut y] = ask.pixel();
-        if upside_down {
-            y = size[1].saturating_sub(y + 1);
+        let depth = self.eye.depth(&self.copy, size[0] as f32 / size[1] as f32);
+        if ask == Ask::Walls && depth.is_none() {
+            return Some(Pick::NoCamera);
         }
-        let Some(click) = Click::new(size, [x, y]) else { return Some(Pick::Changed) };
+        let (points, off) = depth.map(|depth| self.walls.ask(&depth, &self.places, &self.copy, size)).unwrap_or_default();
+        self.stand(off);
+        if ask == Ask::Walls && points.is_empty() {
+            return Some(Pick::Changed);
+        }
+        let turned = |[x, y]: [u32; 2]| [x, if upside_down { size[1].saturating_sub(y + 1) } else { y }];
+        let Some(click) = Click::new(size, turned(ask.pixel(size))) else { return Some(Pick::Changed) };
+        let click = click.asking(points.into_iter().map(turned).collect());
         now.step = match renderer.open_depth(click) {
             Ok(true) => Step::Watching(Watched::next(chain)),
             // The hooks are on their way.

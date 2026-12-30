@@ -178,7 +178,7 @@ fn the_scene_is_the_largest_then_the_most_written() {
             (4..40).for_each(|texture| _ = put(texture, [1, 1], 4.));
             assert_eq!(put(40, [1, 1], 4.), None);
             assert_eq!(written.choose(&click), None);
-            assert_eq!(written.scene(at).map(|sample| (sample.depth, sample.net)), Some((3., vec![3.; SIDE * SIDE])));
+            assert_eq!(written.scene(&click, at).map(|sample| (sample.depth, sample.net)), Some((3., vec![3.; SIDE * SIDE])));
         }
         // Both clicks have their own places, and each writing.
         assert_eq!(places.iter().filter(|&&bits| bits == 3f32.to_bits()).count(), 2 * 2 * Written::ROOM);
@@ -187,7 +187,7 @@ fn the_scene_is_the_largest_then_the_most_written() {
         assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), Some(first));
         assert!(written.choose(&click).is_some());
         assert_eq!(written.place(1, [2, 2], Spot::default(), Texel::Float), None, "the frame has ended");
-        assert_eq!(written.scene(at), None);
+        assert_eq!(written.scene(&click, at), None);
     }
 }
 
@@ -209,7 +209,7 @@ fn a_depth_that_is_cleared_for_the_interface_is_read_as_it_was() {
             for &one in order {
                 rooms[one].into_iter().for_each(|room| run(at, room, writings[one].1));
             }
-            written.scene(at).map(|sample| sample.depth)
+            written.scene(&click, at).map(|sample| sample.depth)
         }
     };
     assert_eq!(seen(&[(1, 0.5), (1, 0.4), (1, 0.)], &[0, 1, 2]), Some(0.4));
@@ -244,4 +244,31 @@ fn a_frame_that_ended_on_the_way_to_the_slot_is_not_looked_at() {
     Slot::while_open(late, |seen| *seen += 100);
     assert_eq!(*slot.get(), Some(1));
     drop(watched);
+}
+
+#[test]
+fn a_point_is_read_where_the_scene_shows_something_last() {
+    const SIZE: [u32; 2] = [1920, 1080];
+    let mut places = vec![0u32; Written::PLACES];
+    let at = places.as_mut_ptr();
+    let mut written = Written::default();
+    let points = vec![[0, 0], [1919, 1079], [960, 540]];
+    let Some(click) = Click::new(SIZE, [0, 0]).map(|click| click.asking(points)) else { panic!("click") };
+    let spot = Spot { size: [960, 540], texel: [0, 0] };
+    let words: Vec<_> = Written::copies(&click, spot).filter(|(.., count)| *count == 1).collect();
+    assert_eq!(words, [(1, [0, 0], 1), (2, [959, 539], 1), (3, [480, 270], 1), (0, [0, 0], 1)]);
+    // SAFETY: as many places as asked for.
+    unsafe {
+        written.next(at);
+        // The second texture is as likely a scene as the first.
+        for (texture, values) in [(1, [0.5, 0.25, 1.]), (1, [0.125, 0., 1.]), (2, [0.9; 3]), (2, [0.9; 3])] {
+            let Some(place) = written.place(texture, SIZE, Spot { size: SIZE, texel: [0, 0] }, Texel::Float) else { panic!("place") };
+            run(at, place, 0.75);
+            (1..).zip(values).for_each(|(word, value): (_, f32)| at.add(place.room + word).write(value.to_bits()));
+        }
+        assert_eq!(written.choose(&click), None);
+        let points = written.scene(&click, at).map(|sample| sample.points).unwrap_or_default();
+        assert_eq!(points.iter().map(|(_, depth)| *depth).collect::<Vec<_>>(), [0.125, 0.25, 0.]);
+        assert_eq!(points[2].0, [960.5 / 1920., 540.5 / 1080.]);
+    }
 }

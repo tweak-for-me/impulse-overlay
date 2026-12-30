@@ -104,8 +104,7 @@ impl Overlay {
     }
 
     /// Looks for the game's camera, by the ways `known` from the time before: they ask little and go on in menus too. A search of the
-    /// game's memory begins on `start`. `Event::Sight` tells how it goes. Inside,
-    /// marks need a DLL built with `world` and picks one with `depth`. Over the game marks may be a frame or two off a camera that
+    /// game's memory begins on `start`. `Event::Sight` tells how it goes. Over the game marks may be a frame or two off a camera that
     /// turns, and nothing can be picked. A new one takes the place of the one before.
     pub fn world(&self, known: Vec<Path>, start: Start) -> io::Result<World> {
         World::open(self.pid, self.desk.clone(), known, start)

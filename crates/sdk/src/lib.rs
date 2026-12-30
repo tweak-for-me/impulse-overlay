@@ -42,7 +42,7 @@ pub use inside::Dll;
 pub use overlay::{Layer, Overlay};
 pub use overlay_scan::Path;
 pub use picture::{Picture, Pixels, Texture};
-pub use types::{Error, Fence, InputEvent, Rect, Shared, Sprite};
+pub use types::{Error, Fence, InputEvent, Rect, Shader, Shape, Shared, Sprite, Stand};
 pub use world::{Aim, Distance, Mark, Pick, Sight, Start, View, World};
 
 #[cfg(not(any(feature = "inside", feature = "over")))]

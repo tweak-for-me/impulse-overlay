@@ -101,7 +101,7 @@ impl Host {
 }
 
 impl Uploads {
-    pub fn new(options: Options) -> Self {
+    pub fn new(options: &Options) -> Self {
         Self { gpu: images::Cache::new(options.force_d3d11), force_pixels: options.force_pixels }
     }
 

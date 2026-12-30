@@ -19,7 +19,7 @@ static DEPTHS: Mutex<Option<Depths>> = Mutex::new(None);
 struct Depths {
     link: Arc<Link>,
     world: World,
-    /// It holds the game's device: only while someone waits for the depth.
+    /// It holds the game's device: only while someone waits for the depth, or will in a moment.
     renderer: Option<Renderer>,
 }
 
@@ -41,20 +41,20 @@ pub fn look(target: &Target) {
 
 impl Depths {
     fn look(&mut self, target: &Target) -> Result<()> {
-        let Some(extended) = self.link.extended() else { return Ok(()) };
+        let block = self.link.block();
         // As the host sees it: the game's own may have another size.
-        let [width, height] = [&extended.block.width, &extended.block.height].map(|side| side.load(Relaxed));
+        let [width, height] = [&block.width, &block.height].map(|side| side.load(Relaxed));
         let frame = Frame { width, height, ..target.frame() };
-        if !self.world.awaited(extended, [width, height]) {
-            self.renderer = None;
+        if !self.world.awaited(block, [width, height]) {
+            self.renderer.take_if(|_| !self.world.looks_soon());
             return Ok(());
         }
         self.renderer.take_if(|renderer| !renderer.serves(target));
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
-            none => none.insert(Renderer::new(target)?),
+            none => none.insert(Renderer::new(target, None)?),
         };
-        if renderer.ready()? && self.world.look(extended, &frame, target, renderer) {
+        if renderer.ready()? && self.world.look(block, &frame, target, renderer) {
             self.link.tell();
         }
         Ok(())

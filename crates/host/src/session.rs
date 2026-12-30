@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{Block, Extended, Picture, Status, VERSION};
+use protocol::{Block, Picture, Status, VERSION};
 use windows::{
     Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID},
@@ -22,10 +22,10 @@ use windows::{
     core::{HSTRING, Owned, PCWSTR},
 };
 
-use crate::{Aim, Api, Error, Host, InputEvent, Result, WorldCopy};
+use crate::{Aim, Api, Error, Host, InputEvent, Result, Shader, WorldCopy};
 
 pub(crate) struct Session {
-    block: NonNull<Extended>,
+    block: NonNull<Block>,
     _mapping: Owned<HANDLE>,
     call: Owned<HANDLE>,
     events: Waker,
@@ -89,31 +89,34 @@ impl Timings<'_> {
 }
 
 impl Session {
-    pub fn new(pid: u32, renderer: &str) -> Result<Self> {
+    pub fn new(pid: u32, renderer: &str, shader: Option<&Shader>) -> Result<Self> {
         if pid == 0 || renderer.is_empty() || renderer.contains(['/', '\\', '\0']) {
             return Err("expected a nonzero PID and renderer basename".into());
         }
+        let shader = shader.map_or(&[][..], Shader::bytes);
+        let size = size_of::<Block>() + shader.len();
         let mut id = LUID::default();
-        // SAFETY: the mapping is fresh, Extended-sized and zeroed. No fallible setup between mapping the view and owning it.
+        // SAFETY: the mapping is fresh, zeroed and holds the block with the shader after it. No fallible setup between mapping the view
+        // and owning it.
         let session = unsafe {
             AllocateLocallyUniqueId(&mut id)?;
             let name = HSTRING::from(protocol::block_name(pid));
-            let mapping =
-                Owned::new(CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size_of::<Extended>() as u32, &name)?);
+            let mapping = Owned::new(CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size.try_into()?, &name)?);
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 return Err(Error::Busy.into());
             }
             let call = Owned::new(CreateEventW(None, false, false, &HSTRING::from(protocol::attach_name(pid, renderer)))?);
             let events = CreateEventW(None, false, false, &HSTRING::from(protocol::input_name(pid)))?;
             let events = Waker(Arc::new(OwnedHandle::from_raw_handle(events.0)));
-            let view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Extended>());
-            let block = NonNull::new(view.Value.cast()).ok_or_else(windows::core::Error::from_thread)?;
+            let view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, size);
+            let block = NonNull::new(view.Value.cast::<Block>()).ok_or_else(windows::core::Error::from_thread)?;
+            block.add(1).cast().copy_from_nonoverlapping(NonNull::from(shader).cast::<u8>(), shader.len());
             Self { block, _mapping: mapping, call, events, surfaces: 0 }
         };
         let block = session.block();
         block.session.store((id.HighPart as u64) << 32 | u64::from(id.LowPart), Relaxed);
-        block.features.store(Block::OFFERS_PICKS, Relaxed);
         block.header.host_pid.store(std::process::id(), Relaxed);
+        block.shader.store(shader.len() as u32, Relaxed);
         Ok(session)
     }
 
@@ -122,13 +125,9 @@ impl Session {
         self.wake()
     }
 
-    fn shared(&self) -> &Extended {
+    pub fn block(&self) -> &Block {
         // SAFETY: mapped until drop. Only atomic fields are shared with the renderer.
         unsafe { self.block.as_ref() }
-    }
-
-    pub fn block(&self) -> &Block {
-        &self.shared().block
     }
 
     pub fn target(&self) -> Result<(Api, u64)> {
@@ -251,15 +250,16 @@ impl Host {
         Timings(&self.session)
     }
 
-    /// Marks on points of the game's world. Needs a frame, and a renderer built with the feature `world`.
+    /// Marks on points of the game's world. Needs a frame.
     pub fn show(&self, world: &WorldCopy) -> Result<()> {
         self.session.target()?;
-        let block = self.session.block();
-        if block.features.load(Relaxed) & Block::WORLD == 0 {
-            return Err(Error::Unsupported("the renderer draws no marks: build overlay-dll with the feature world".into()).into());
-        }
-        block.world.write(world);
+        self.session.block().world.write(world);
         Ok(())
+    }
+
+    /// Whether a `Shape` given to `show` stands in the game's world: the renderer the game has now takes the shader. `note` says why not.
+    pub fn draws_bodies(&self) -> bool {
+        self.session.block().bodies.load(Acquire) != 0
     }
 
     /// Asks for the point of the world under a pixel of the frame, from the top left. A new question replaces the one before.
@@ -269,7 +269,7 @@ impl Host {
         if x >= frame.width || y >= frame.height {
             return Err("pixel outside the frame".into());
         }
-        self.session.shared().picks.ask([x.try_into()?, y.try_into()?]).ok_or_else(|| "no more pick numbers".into())
+        self.session.block().picks.ask([x.try_into()?, y.try_into()?]).ok_or_else(|| "no more pick numbers".into())
     }
 
     /// Shows a ring that lies on what a pixel of the frame shows, until `None`: where `pick` finds a point, it lies there. It needs the
@@ -278,22 +278,22 @@ impl Host {
         if aim.is_some() {
             self.deep()?;
         }
-        self.session.shared().aiming.write(aim);
+        self.session.block().aiming.write(aim);
         Ok(())
     }
 
     /// The frame, when the DLL can read its depth.
     fn deep(&self) -> Result<Game> {
         let frame = self.game()?.ok_or("no frame")?;
-        if !matches!(frame.api, Api::D3D11 | Api::D3D12 | Api::Vulkan) || self.session.block().features.load(Relaxed) & Block::DEPTH == 0 {
-            return Err(Error::Unsupported("picking needs D3D11, D3D12 or Vulkan and overlay-dll built with depth".into()).into());
+        if !frame.api.has_depth() {
+            return Err(Error::Unsupported("picking needs Direct3D 11, 12 or Vulkan".into()).into());
         }
         Ok(frame)
     }
 
     /// The latest request's result, or `None` until answered. A paused game may not present again.
     pub fn picked(&self) -> Option<crate::Pick> {
-        self.session.shared().picks.result()
+        self.session.block().picks.result()
     }
 
     pub fn take_input(&self, take: bool) -> Result<()> {

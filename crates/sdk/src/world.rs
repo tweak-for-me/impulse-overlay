@@ -11,7 +11,7 @@ use std::{
 
 use camera::{Clip, length, upward};
 use overlay_scan::{Memory, Path};
-use types::Sprite;
+use types::{Shape, Sprite, Stand};
 
 use crate::{Event, Pixels, desk::Desk};
 pub use hunt::Start;
@@ -31,10 +31,14 @@ const SURE: usize = 10;
 const LET_GO: Duration = Duration::from_millis(100);
 
 /// The part `sprite` of the atlas, its anchor on a point of the world.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mark {
     pub at: [f32; 3],
     pub sprite: Sprite,
+    /// It fades, as `World::dim` says, when what stands before it is nearer by more than this, in the game's units. 0: it never does, as wherever `pick` finds
+    /// no point. Those of one place that do fade together, by that place and the middle of the first one's sprite.
+    pub slack: f32,
+    pub stand: Stand,
 }
 
 /// A ring over a pixel of the game's frame that lies on what is there: on the ground, up a wall. None in the sky.
@@ -74,8 +78,6 @@ pub enum Sight {
     Lost,
     /// Given up after a minute of play, but for the known ways. A new world with `Start::Now` searches again.
     Unfound,
-    /// No marks are drawn this way. The camera is looked for all the same.
-    Markless,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +120,17 @@ impl View {
         let [x, y] = self.clip.screen(point, self.flip)?;
         Some([x * self.size.0 as f32, y * self.size.1 as f32])
     }
+
+    /// How many pixels of the frame a unit takes, one deep.
+    pub fn focal(&self) -> f32 {
+        length(self.clip.axes()[0]) * self.size.0 as f32 / 2.
+    }
+
+    /// Where the middle is of a body that stands there, and its head. `None`: behind the camera.
+    pub fn body(&self, point: [f32; 3], shape: &Shape) -> Option<[[f32; 3]; 2]> {
+        let tall = self.clip.high(point)?;
+        Some([shape.middle(point, self.up, tall), shape.head(point, self.up, tall)])
+    }
 }
 
 /// The search and the marks last as long as this and its overlay.
@@ -139,7 +152,7 @@ pub struct Lens {
     pub matrix: usize,
     /// The matrix's y grows down the screen.
     pub flip: bool,
-    up: usize,
+    pub up: usize,
 }
 
 impl World {
@@ -163,8 +176,24 @@ impl World {
 
     /// Instead of those before, 1024 at most.
     pub fn marks(&self, marks: impl Into<Arc<[Mark]>>) {
+        self.stand(marks, Shape::default());
+    }
+
+    /// The same, with what stands at those with a body, drawn by the shader of `Dll::shader` below all the sprites. Only where
+    /// `draws_bodies`.
+    pub fn stand(&self, marks: impl Into<Arc<[Mark]>>, shape: Shape) {
         let marks = marks.into();
-        self.0.desk.scene(self.0.id, |scene| scene.marks = marks);
+        self.0.desk.scene(self.0.id, |scene| (scene.marks, scene.shape) = (marks, shape));
+    }
+
+    /// How much of the marks that fade shows behind what stands before them, to 1; at first nothing.
+    pub fn dim(&self, share: f32) {
+        self.0.desk.scene(self.0.id, |scene| scene.dim = share);
+    }
+
+    /// Whether this way, the shader and the graphics API of the game can show a body. Each `Event::Frame` may change it.
+    pub fn draws_bodies(&self) -> bool {
+        self.0.desk.draws_bodies()
     }
 
     /// Asks for the point under a pixel of the game's frame: `Event::Picked` answers, unless another question comes before.

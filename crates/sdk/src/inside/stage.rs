@@ -1,11 +1,11 @@
 //! A world's scene, as the DLL has it.
 
-use std::{mem, sync::Arc};
+use std::sync::Arc;
 
 use overlay_host::{Host, WorldCopy};
-use types::Error;
+use types::{Error, Shape};
 
-use crate::{Aim, Distance, Event, Mark, Pick, Pixels, Result, Sight, desk::Scene, world::Lens};
+use crate::{Aim, Distance, Event, Mark, Pick, Pixels, Result, desk::Scene, world::Lens};
 
 #[derive(Default)]
 pub struct Stage {
@@ -13,8 +13,9 @@ pub struct Stage {
     atlas: Option<Arc<Pixels>>,
     lens: Option<Lens>,
     marks: Arc<[Mark]>,
+    dim: f32,
+    shape: Shape,
     aim: Option<Aim>,
-    markless: bool,
     asked: u32,
     /// Not answered yet.
     picking: Option<[u32; 2]>,
@@ -34,13 +35,9 @@ impl Stage {
         // Without an atlas of its own a world would show the parts of the one before.
         let marks = if scene.atlas.is_some() { scene.marks.clone() } else { Arc::default() };
         let same = Arc::ptr_eq(&self.marks, &marks) || self.marks.is_empty() && marks.is_empty();
-        if self.lens != scene.lens || !same {
-            match host.show(&copy(scene.lens, &marks)).map_err(Error::from) {
-                Err(Error::Unsupported(_)) if !mem::replace(&mut self.markless, true) => tell(Event::Sight(Sight::Markless)),
-                Ok(()) | Err(Error::Unsupported(_)) => {}
-                Err(error) => return Err(error.into()),
-            }
-            (self.lens, self.marks) = (scene.lens, marks);
+        if (self.lens, self.shape, self.dim) != (scene.lens, scene.shape, scene.dim) || !same {
+            host.show(&WorldCopy { dim: scene.dim, ..copy(scene.lens, scene.shape, &marks) })?;
+            (self.lens, self.shape, self.dim, self.marks) = (scene.lens, scene.shape, scene.dim, marks);
         }
         let aim = scene.aim.filter(|_| scene.atlas.is_some());
         if self.aim != aim {
@@ -75,10 +72,10 @@ impl Stage {
     }
 }
 
-fn copy(lens: Option<Lens>, marks: &[Mark]) -> WorldCopy {
-    let (matrix, flip) = lens.map_or((0, false), |lens| (lens.matrix as u64, lens.flip));
-    let marks = marks.iter().map(|&Mark { at, sprite }| overlay_host::Mark { at, from: 0, sprite }).collect();
-    WorldCopy { matrix, flip, marks, ..Default::default() }
+fn copy(lens: Option<Lens>, shape: Shape, marks: &[Mark]) -> WorldCopy {
+    let (matrix, flip, up) = lens.map_or((0, false, 0), |lens| (lens.matrix as u64, lens.flip, lens.up as u32));
+    let marks = marks.iter().map(|&Mark { at, sprite, slack, stand }| overlay_host::Mark { at, from: 0, sprite, slack, stand }).collect();
+    WorldCopy { matrix, flip, up, shape, marks, ..Default::default() }
 }
 
 fn aimed(Aim { at, edge, line, middle, distance, reach }: Aim) -> overlay_host::Aim {

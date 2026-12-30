@@ -3,7 +3,7 @@
 use std::{process::Stdio, sync::mpsc::Receiver, time::Duration};
 
 use overlay_scan::Memory;
-use overlay_sdk::{Aim, Distance, Event, Mark, Path, Pick, Sight, Sprite, Start, World};
+use overlay_sdk::{Aim, Distance, Event, Mark, Path, Pick, Shape, Sight, Sprite, Stand, Start, World};
 use windows::Win32::Foundation::HWND;
 
 use super::{
@@ -15,7 +15,7 @@ use crate::{
     Result, built,
     game::{
         self, FIXED, Kind, POINT,
-        pick::{Mode, PIXEL},
+        pick::{Mode, PIXEL, along},
     },
     picture,
     shot::Shot,
@@ -82,8 +82,11 @@ pub fn pick(mode: &Mode) -> Result<()> {
         return Err(format!("{point:?} is not {POINT:?}").into());
     }
     corner?;
-    aimed(&world, find(&game::title(game.0.id())).ok_or("no window")?)?;
-    println!("world pick {}: {off:.3} off, a ring lies there", mode.name);
+    let window = find(&game::title(game.0.id())).ok_or("no window")?;
+    aimed(&world, window)?;
+    behind(&world, window)?;
+    stands(&world, window)?;
+    println!("world pick {}: {off:.3} off, a ring lies there, a mark behind it fades, a body stands", mode.name);
     Ok(())
 }
 
@@ -119,6 +122,67 @@ fn aimed(world: &World, window: HWND) -> Result<()> {
     until(LIMIT, "no ring without an aim", nothing)
 }
 
+/// How much shows behind the surface.
+const DIM: f32 = 0.35;
+
+/// The surface under the pixel is 16 to 20 away.
+fn behind(world: &World, window: HWND) -> Result<()> {
+    let [x, y] = PIXEL.map(|at| at as i32);
+    let seen = || Shot::take(window).ok().map(|shot| shot.at(x, y));
+    let [blue, green, red, _] = picture::DISC_COLOUR;
+    let (full, bare) = ([blue, green, red], seen().ok_or("no shot")?);
+    world.dim(DIM);
+    let put = |deeper, slack| world.marks([Mark { at: along(deeper), sprite: picture::DISC, slack, ..Mark::default() }]);
+    let dim = [0, 1, 2].map(|i| DIM * f32::from(full[i]) + (1. - DIM) * f32::from(bare[i]));
+    let dimmed = |seen: [u8; 3]| (0..3).all(|i| (f32::from(seen[i]) - dim[i]).abs() < 3.);
+    for (deeper, slack, fades) in [(5., 1., true), (5., 0., false), (5., 100., false), (5., 1., true), (0.5, 1., false)] {
+        put(deeper, slack);
+        let is = |seen: [u8; 3]| if fades { dimmed(seen) } else { seen == full };
+        until(LIMIT, "a mark behind the surface", || seen().filter(|&seen| is(seen)).map(drop))
+            .map_err(|error| format!("{error}, {deeper} deeper with {slack}: {:?} on {bare:?}", seen()))?;
+        let steady = (0..SHOTS).filter(|_| seen().is_some_and(is)).count();
+        if steady < SHOTS {
+            return Err(format!("{deeper} deeper with {slack} it stayed so in {steady} looks of {SHOTS}: {:?}", seen()).into());
+        }
+    }
+    world.marks([]);
+    Ok(())
+}
+
+/// A disc with its icon and what lies over its head, before the surface and behind it.
+fn stands(world: &World, window: HWND) -> Result<()> {
+    if !world.draws_bodies() {
+        return Err("no bodies in this API".into());
+    }
+    let above = Sprite { anchor: [picture::ATLAS as i16 / 2, 2 * picture::ATLAS as i16], ..picture::DISC };
+    let full = picture::DISC_COLOUR.map(f32::from);
+    let bare = until(LIMIT, "no mark", || Shot::take(window).ok().filter(|shot| mark_and_target(shot)[0].is_none()))?;
+    // The surface is small: behind it stands a small one.
+    for (deeper, light, life) in [(-6., 1., 2.), (5., DIM, 0.8)] {
+        let mut shape = Shape { top: 1., middle: 0.6, life, least: 0.01, most: 0.5, ..Shape::default() };
+        shape.numbers[..3].copy_from_slice(&[shape.middle, 0.4, 0.25]);
+        let at = along(deeper);
+        let mark = Mark { at, sprite: picture::DISC, slack: 1., stand: Stand::Body([60, 220, 160, 0]) };
+        world.stand([mark, Mark { sprite: above, stand: Stand::Over, ..mark }], shape);
+        let view = world.view().ok_or("no view")?;
+        let [x, y] =
+            view.body(at, &shape).and_then(|[middle, _]| view.pixel(middle)).ok_or("it stands behind the camera")?.map(|at| at as i32);
+        // The icon in its middle, and the label somewhere over it.
+        let seen = || {
+            let shot = Shot::take(window).ok()?;
+            let is = |up: &i32| {
+                let [seen, bare] = [&shot, &bare].map(|shot| shot.at(x, y - up).map(f32::from));
+                (0..3).all(|i| (seen[i] - light * full[i] - (1. - light) * bare[i]).abs() < 3.)
+            };
+            Some([0..1, 25..y.min(90)].map(|mut ups| ups.any(|up| is(&up))))
+        };
+        until(LIMIT, "a body with its icon and its label", || (seen() == Some([true; 2])).then_some(()))
+            .map_err(|error| format!("{error}, {deeper} deeper: {:?} at {x}, {y}", seen()))?;
+    }
+    world.marks([]);
+    Ok(())
+}
+
 /// In a window over the game: no DLL, and nothing to pick a point with.
 pub fn over() -> Result<()> {
     let mut game = Running(built::game()?.args(["pick", "30", "d3d11"]).stdout(Stdio::piped()).spawn()?);
@@ -139,7 +203,7 @@ pub fn over() -> Result<()> {
     };
     on(POINT)?;
     let other = [POINT[0], POINT[1] + 3., POINT[2] - 2.];
-    world.marks([Mark { at: other, sprite: picture::DISC }]);
+    world.marks([Mark { at: other, sprite: picture::DISC, ..Mark::default() }]);
     on(other)?;
     if picked(&world, &events, PIXEL)? != Pick::Unsupported {
         return Err("picked over the game".into());
@@ -158,7 +222,7 @@ pub fn over() -> Result<()> {
 
 fn mark(world: &World) {
     world.atlas((picture::ATLAS, picture::ATLAS), picture::atlas());
-    world.marks([Mark { at: POINT, sprite: picture::DISC }]);
+    world.marks([Mark { at: POINT, sprite: picture::DISC, ..Mark::default() }]);
 }
 
 /// On its point while the camera turns and moves. Gives the ways to it if they were told meanwhile.

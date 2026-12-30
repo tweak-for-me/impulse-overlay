@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpu::{Completion, Sheet};
-use overlay_sdk::{Dll, Error, Event, InputEvent, Layer, Overlay, Pixels, Rect, Texture};
+use overlay_sdk::{Dll, Error, Event, InputEvent, Layer, Overlay, Pixels, Rect, Shader, Texture};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
@@ -147,7 +147,7 @@ pub fn open(pid: u32, over: bool) -> Result<(Overlay, Receiver<Event>)> {
     if over {
         return Ok((Overlay::over(pid, tell)?, events));
     }
-    let dll = Dll::at(built::file(built::DLL, false)?);
+    let dll = Dll::at(built::file(built::DLL, false)?).shader(Shader::built(include_bytes!(concat!(env!("OUT_DIR"), "/body.shader"))));
     let dll = match built::file(built::DLL, true) {
         Ok(x86) => dll.or_x86(x86),
         Err(_) => dll,

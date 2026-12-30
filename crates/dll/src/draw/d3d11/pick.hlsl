@@ -5,13 +5,18 @@ cbuffer Net : register(b0) {
     uint2 middle;
     uint2 corner;
     uint apart;
+    uint4 points[64];
 };
 
 static const uint SIDE = 64;
 
-// The row below the net has the click's own texel.
+// The row below the net has the click's own texel, those below it have its points.
 uint2 texel(uint2 at) {
-    return at.y < SIDE ? corner + at * apart : middle;
+    if (at.y < SIDE) return corner + at * apart;
+    if (at.y == SIDE) return middle;
+    uint number = (at.y - SIDE - 1) * SIDE + at.x;
+    uint4 pair = points[number / 2];
+    return number % 2 ? pair.zw : pair.xy;
 }
 
 [numthreads(SIDE, 1, 1)]

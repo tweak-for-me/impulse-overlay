@@ -7,7 +7,6 @@ mod link;
 mod overlay;
 mod present;
 mod process;
-#[cfg(feature = "world")]
 mod world;
 
 use std::{

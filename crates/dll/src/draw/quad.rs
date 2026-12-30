@@ -25,10 +25,14 @@ pub const MAX_QUADS: usize = MAX_MARKS + MAX_REGIONS + 2 * DOTS + 1 + DIGITS + 2
 pub struct Quad {
     pub place: [f32; 4],
     pub part: [f32; 4],
+    /// Times the picture's colour. Direct3D 9 does without: nothing fades there.
+    pub tint: [f32; 4],
 }
 
-/// Four floats each: their names in the shader and their places in a `Quad`.
-pub const INPUTS: [(PCSTR, u32); 2] = [(s!("PLACE"), offset_of!(Quad, place) as u32), (s!("PART"), offset_of!(Quad, part) as u32)];
+/// Four floats each, in the order the shader takes them.
+pub const INPUTS: [u32; 3] = [offset_of!(Quad, place) as u32, offset_of!(Quad, part) as u32, offset_of!(Quad, tint) as u32];
+/// Of an input in Direct3D, with its number.
+pub const INPUT: PCSTR = s!("LOC");
 
 impl Quad {
     /// `extent` pixels of a `picture` from `from`, with the corner at pixel `at` of the frame; `None` outside of it.
@@ -36,7 +40,17 @@ impl Quad {
         let inside = (0..2).all(|i| at[i] < frame[i] && at[i] + extent[i] > 0.);
         inside.then(|| Self {
             place: [at[0] / frame[0] * 2. - 1., 1. - at[1] / frame[1] * 2., extent[0] / frame[0] * 2., extent[1] / frame[1] * 2.],
-            part: [from[0] / picture[0], from[1] / picture[1], extent[0] / picture[0], extent[1] / picture[1]],
+            part: Self::cut(from, extent, picture),
+            tint: [1.; 4],
         })
+    }
+
+    /// A part of a picture, as the shaders take it.
+    pub fn cut(from: [f32; 2], extent: [f32; 2], picture: [f32; 2]) -> [f32; 4] {
+        [from[0] / picture[0], from[1] / picture[1], extent[0] / picture[0], extent[1] / picture[1]]
+    }
+
+    pub fn lit(self, light: f32) -> Self {
+        Self { tint: [light; 4], ..self }
     }
 }

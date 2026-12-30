@@ -25,6 +25,8 @@ const FAILURES: u32 = 36;
 pub struct Frame {
     pub size: (u32, u32),
     pub adapter: u64,
+    /// What a `Shape` gives stands in its world.
+    pub bodies: bool,
 }
 
 /// Inside the game or over it. Dropped, it gives everything back.
@@ -102,7 +104,7 @@ pub fn serve<W: Way>(mut way: W, desk: &Desk, alive: impl Fn() -> Result<bool>, 
         if let Some(now) = way.frame()? {
             if frame != Some(now) {
                 frame = Some(now);
-                desk.framed(now.size);
+                desk.framed(now.size, now.bodies);
                 tell(Event::Frame { size: now.size, adapter: now.adapter });
             }
             // Before the copy, which may wait for the GPU.

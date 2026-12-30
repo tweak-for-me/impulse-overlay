@@ -4,7 +4,6 @@ mod d3d9;
 mod dxgi;
 mod opengl;
 mod vulkan;
-#[cfg(feature = "world")]
 mod wine;
 
 use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::w};
@@ -42,10 +41,8 @@ pub fn install(report: impl Fn(String)) {
     if wine() || unsafe { GetModuleHandleW(w!("vulkan-1.dll")) }.is_ok() {
         hooked("Vulkan", vulkan::install());
     }
-    #[cfg(feature = "world")]
     if crate::world::asked::follows() {
         hooked("Direct3D's camera", wine::install());
-        #[cfg(feature = "depth")]
         crate::world::pick::hears();
     }
 }

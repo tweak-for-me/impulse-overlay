@@ -20,6 +20,7 @@ const CRATES: &Rows = &[
     ("scan", &["camera"]),
     ("inject", &[]),
     ("camera", &[]),
+    ("shader", &["types"]),
     ("types", &[]),
 ];
 

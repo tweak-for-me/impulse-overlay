@@ -7,7 +7,7 @@ use std::{
 };
 
 use overlay_scan::Memory;
-use types::Rect;
+use types::{Rect, Shape};
 
 use crate::{Aim, Cursor, Event, Mark, Picture, Pixels, world::Lens};
 
@@ -36,6 +36,7 @@ struct State {
     picks: u32,
     /// Of the game.
     frame: Option<(u32, u32)>,
+    bodies: bool,
     told: Vec<Event>,
 }
 
@@ -47,6 +48,10 @@ pub struct Scene {
     pub lens: Option<Lens>,
     pub atlas: Option<Arc<Pixels>>,
     pub marks: Arc<[Mark]>,
+    /// How much of one shows behind what stands before it.
+    pub dim: f32,
+    /// Of the marks with a body.
+    pub shape: Shape,
     pub aim: Option<Aim>,
     /// With its number.
     pub pick: Option<(u32, [u32; 2])>,
@@ -200,8 +205,13 @@ impl Desk {
         self.change(|state| state.told.extend((state.world == world).then_some(event)));
     }
 
-    pub fn framed(&self, size: (u32, u32)) {
-        self.lock().frame = Some(size);
+    pub fn framed(&self, size: (u32, u32), bodies: bool) {
+        let mut state = self.lock();
+        (state.frame, state.bodies) = (Some(size), bodies);
+    }
+
+    pub fn draws_bodies(&self) -> bool {
+        self.lock().bodies
     }
 
     /// `None`: this world has ended. `Some(None)`: the game shows nothing yet.

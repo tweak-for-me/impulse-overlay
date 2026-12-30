@@ -4,6 +4,7 @@ use camera::Depth;
 
 use overlay_host::{MAX_MARKS, Mark, Rect, WorldCopy};
 use std::{
+    array::from_fn,
     process::Stdio,
     thread,
     time::{Duration, Instant},
@@ -13,7 +14,7 @@ use windows::Win32::Foundation::HWND;
 use super::{Running, connect, until};
 use crate::{
     Result, built,
-    game::{AT, Kind},
+    game::{AT, Kind, pick::along},
     host::Host,
     measure::distribution,
     picture,
@@ -33,7 +34,7 @@ pub fn depth(kind: Kind) -> Result<()> {
     let view = Depth::of(&raw, aspect, false).ok_or("no depth projection")?;
     let at = view.pick(uv, sample).ok_or("no surface")?;
     let pixels = picture::atlas();
-    let marks = vec![Mark { at, from: 0, sprite: picture::DISC }];
+    let marks = vec![Mark { at, sprite: picture::DISC, ..Mark::default() }];
     host.show(&WorldCopy { matrix, marks, ..Default::default() })?;
 
     let (mut left, mut right, mut worst) = (false, false, 0f32);
@@ -74,7 +75,7 @@ pub fn pick(mode: &crate::game::pick::Mode) -> Result<()> {
     use overlay_host::Pick;
 
     let how = mode.name;
-    let mut game = Running(built::game()?.args(["pick", "20", how]).stdout(Stdio::piped()).spawn()?);
+    let mut game = Running(built::game()?.args(["pick", "30", how]).stdout(Stdio::piped()).spawn()?);
     let [matrix, _] = game.addresses()?;
     let (mut host, window) = connect(mode.kind, game.0.id())?;
     host.pick(PIXEL)?;
@@ -113,7 +114,7 @@ pub fn pick(mode: &crate::game::pick::Mode) -> Result<()> {
     println!("{how}, 64 picks, worst {worst:.6} units, {} Presents, CPU us mean p50 p95 p99 max {}", times.len(), distribution(times));
     println!("Request to reply, us mean p50 p95 p99 max {}", distribution(latency));
     let pixels = picture::atlas();
-    world.marks.push(Mark { at, from: 0, sprite: picture::DISC });
+    world.marks.push(Mark { at, sprite: picture::DISC, ..Mark::default() });
     host.show(&world)?;
     until(LIMIT, "picked point on the triangle", || {
         if let Err(error) = host.update_atlas((picture::ATLAS, picture::ATLAS), None, &pixels) {
@@ -125,6 +126,34 @@ pub fn pick(mode: &crate::game::pick::Mode) -> Result<()> {
     host.pick(PIXEL)?;
     if !matches!(answer(&host)?, Pick::Point(_)) {
         return Err("new click did not supersede the previous one".into());
+    }
+    walls(&mut host, world)
+}
+
+/// What it costs to tell which marks stand behind the surface.
+fn walls(host: &mut Host, mut world: WorldCopy) -> Result<()> {
+    const PLACES: i32 = 60;
+    for (phase, slack) in [(1, 0.), (2, 1.), (3, 0.), (4, 1.)] {
+        let place = |at: i32| [0., at as f32 % 10. * -3., (at / 10) as f32 * -3.];
+        let mark = |at| Mark { at: from_fn(|i| along(5.)[i] + place(at)[i]), sprite: picture::DISC, slack, ..Mark::default() };
+        world.marks = (0..PLACES).flat_map(|at| [mark(at); 4]).collect();
+        host.show(&world)?;
+        thread::sleep(Duration::from_millis(500));
+        let trace = host.timings();
+        trace.drain().for_each(drop);
+        trace.select(phase);
+        thread::sleep(Duration::from_millis(1500));
+        trace.select(0);
+        let times: Vec<_> = trace.drain().filter(|sample| sample.phase == phase).map(|sample| sample.ns).collect();
+        if times.len() < 100 {
+            return Err(format!("{} Presents of marks", times.len()).into());
+        }
+        println!(
+            "{} marks, slack {slack}, {} Presents, CPU us mean p50 p95 p99 max {}",
+            world.marks.len(),
+            times.len(),
+            distribution(times)
+        );
     }
     Ok(())
 }
@@ -165,7 +194,7 @@ pub fn run(kind: Kind) -> Result<()> {
         world.marks = (0..count)
             .map(|i| {
                 let (x, y) = offset(i);
-                Mark { at: [AT[0] + 20., AT[1] + x as f32 * scale, AT[2] - y as f32 * scale], from: 0, sprite: picture::DISC }
+                Mark { at: [AT[0] + 20., AT[1] + x as f32 * scale, AT[2] - y as f32 * scale], sprite: picture::DISC, ..Mark::default() }
             })
             .collect();
         host.show(&world)?;

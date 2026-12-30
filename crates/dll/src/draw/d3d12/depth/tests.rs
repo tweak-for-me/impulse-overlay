@@ -45,7 +45,7 @@ fn a_texel_of_the_scene_comes_out_of_the_games_own_list() -> Result<()> {
         for format in [DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT] {
             allocator.Reset()?;
             list.Reset(&allocator, None)?;
-            picker.click = Click::new(SIZE, [20, 13]).ok_or_else(Error::empty)?;
+            picker.click = Click::new(SIZE, [20, 13]).ok_or_else(Error::empty)?.asking(vec![[0, 0], [20, 13], [47, 27]]);
             picker.written.next(picker.read_at);
             let mut passes = Vec::new();
             // The scene is written twice, and cleared for the interface: its last depth counts.
@@ -82,6 +82,8 @@ fn a_texel_of_the_scene_comes_out_of_the_games_own_list() -> Result<()> {
             let [column, row] = [0, 1].map(|i| ((sample.at[i] - sample.corner[i]) / sample.step[i]).round() as usize);
             let other = (0..sample.net.len()).filter(|&at| (sample.net[at] - 0.4).abs() > 0.00002).count();
             assert!(sample.net[row * sample.sides[0] + column] == sample.depth && other == sample.net.len() - 1, "{format:?}: {other}");
+            let points = sample.points.iter().map(|(_, depth)| *depth);
+            assert!(points.zip([0.2, 0.4, 0.2]).all(|(depth, put)| (depth - put).abs() < 0.00002), "{format:?}: {:?}", sample.points);
             assert!(picker.click.why().ends_with("seen: 16x16x1"));
         }
     }

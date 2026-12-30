@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use camera::Pose;
-use protocol::{MAX_MARKS, Mark, Picture, Sprite};
+use protocol::{MAX_MARKS, Mark, Picture, Shape, Sprite};
 
 use super::*;
 
@@ -35,11 +35,10 @@ fn populate(world: &mut WorldCopy, count: usize) {
     for i in 0..count {
         let y = ((i % 32) as f32 - 15.5) * 0.6;
         let z = ((i / 32) as f32 - 15.5) * 0.4;
-        world.marks.push(Mark { at: [20., y, z], from: 0, sprite });
+        world.marks.push(Mark { at: [20., y, z], sprite, ..Mark::default() });
     }
 }
 
-#[cfg(feature = "depth")]
 #[test]
 fn only_a_fresh_camera_can_pick_even_when_the_mark_is_still_visible() {
     let (block, mut matrix, mut world) = fixture();
@@ -76,7 +75,7 @@ fn a_camera_of_doubles_shows_the_marks_where_one_of_floats_does() {
     assert_eq!(std::mem::take(&mut places[0]), places[1]);
 }
 
-#[cfg(all(feature = "depth", target_pointer_width = "32"))]
+#[cfg(target_pointer_width = "32")]
 #[test]
 fn a_camera_address_must_fit_with_or_without_marks() {
     let (block, mut matrix, mut world) = fixture();
@@ -117,6 +116,42 @@ fn a_turn_and_a_shorter_list_move_every_visible_anchor() {
                 assert!((top * FRAME[1] / 2. - 8. - z * scale).abs() < 0.01);
             }
         }
+    }
+}
+
+#[test]
+fn a_body_stands_below_the_sprites_with_one_over_its_head() {
+    let (block, _matrix, mut world) = fixture();
+    let sprite = Sprite { corner: [4, 8], size: [8; 2], anchor: [4; 2] };
+    let body = Stand::Body([255, 0, 51, 0]);
+    let mark = |ahead: f32, stand| Mark { at: [ahead, 0., 0.], sprite, stand, ..Mark::default() };
+    world.shape = Shape { top: 2., middle: 1., life: 1., least: 0.1, most: 0.5, numbers: [7.; Shape::NUMBERS] };
+    world.up = 2;
+    let beside = Mark { at: [20., 90., 0.], ..mark(0., body) };
+    world.marks = vec![mark(20., body), mark(20., Stand::Over), mark(5., body), beside, mark(-5., body)];
+    let lay_out = |world: &WorldCopy, drawn: bool| {
+        let (mut ours, mut scene) = (World::default(), Scene::default());
+        block.world.write(world);
+        block.bodies.store(drawn.into(), Relaxed);
+        lay_out(&mut ours, &mut scene, &block);
+        (scene, block.shown.load(Relaxed))
+    };
+    let (scene, shown) = lay_out(&world, true);
+    // The picture holds 22.5 of the world 20 away. What is beside it may reach into it, what is behind the camera does not.
+    assert_eq!(
+        scene.bodies.iter().map(|body| body.at).collect::<Vec<_>>(),
+        [[20., 0., 0., 1.125], [5., 0., 0., 1.], [20., 90., 0., 1.125]]
+    );
+    let first = scene.bodies[0];
+    assert_eq!((first.place, first.sprite, first.own), ([20., 0., 0., 1.], [0.25, 0.5, 0.5, 0.5], [1., 0., 0.2, 0.]));
+    assert_eq!(scene.stage.numbers, world.shape.numbers);
+    assert_eq!((shown, scene.batches.len(), scene.batches[0].count, scene.batches[0].bodies), (4, 1, 1, 3));
+    let middle = |scene: &Scene| scene.quads[0].place[1] - scene.quads[0].place[3] / 2.;
+    assert!((middle(&scene) - 2. * 1.125 / 11.25).abs() < 1e-4);
+    // Nothing can stand there: the label is where it would be without.
+    for (world, drawn) in [(&world, false), (&WorldCopy { shape: Shape::default(), ..world.clone() }, true)] {
+        let (scene, shown) = lay_out(world, drawn);
+        assert!(scene.bodies.is_empty() && shown == 1 && middle(&scene).abs() < 1e-4);
     }
 }
 

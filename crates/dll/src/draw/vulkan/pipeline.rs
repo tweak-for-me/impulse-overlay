@@ -23,6 +23,9 @@ pub const COLOUR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
+/// The `Output` of a frame.
+pub const OUTPUT: vk::PushConstantRange = vk::PushConstantRange { stage_flags: vk::ShaderStageFlags::FRAGMENT, offset: 0, size: 16 };
+
 /// Unused by the GPU when it goes.
 pub struct Pipeline {
     device: Arc<Device>,
@@ -31,7 +34,7 @@ pub struct Pipeline {
     pub pipeline: vk::Pipeline,
     /// One for each place of a picture.
     pub sets: Vec<vk::DescriptorSet>,
-    set_layout: vk::DescriptorSetLayout,
+    pub set_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     sampler: vk::Sampler,
 }
@@ -72,8 +75,8 @@ impl Pipeline {
                 [binding(0, vk::DescriptorType::SAMPLED_IMAGE), binding(1, vk::DescriptorType::SAMPLER).immutable_samplers(&samplers)];
             let desc = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
             made.set_layout = device.create_descriptor_set_layout(&desc, None).map_err(error)?;
-            let output = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).size(16)];
-            let desc = vk::PipelineLayoutCreateInfo::default().set_layouts(from_ref(&made.set_layout)).push_constant_ranges(&output);
+            let desc =
+                vk::PipelineLayoutCreateInfo::default().set_layouts(from_ref(&made.set_layout)).push_constant_ranges(from_ref(&OUTPUT));
             made.layout = device.create_pipeline_layout(&desc, None).map_err(error)?;
             let size = |kind| vk::DescriptorPoolSize { ty: kind, descriptor_count: PLACES as u32 };
             let sizes = [size(vk::DescriptorType::SAMPLED_IMAGE), size(vk::DescriptorType::SAMPLER)];
@@ -82,7 +85,7 @@ impl Pipeline {
             let layouts = [made.set_layout; PLACES];
             let desc = vk::DescriptorSetAllocateInfo::default().descriptor_pool(made.pool).set_layouts(&layouts);
             made.sets = device.allocate_descriptor_sets(&desc).map_err(error)?;
-            made.pipeline = made.make()?;
+            made.pipeline = graphics(device, made.pass, made.layout, CODE, &INPUTS, size_of::<Quad>())?;
         }
         Ok(made)
     }
@@ -97,55 +100,6 @@ impl Pipeline {
         // SAFETY: live objects of one device.
         unsafe { self.device.update_descriptor_sets(&[write], &[]) };
     }
-
-    unsafe fn make(&self) -> Result<vk::Pipeline> {
-        let words: Vec<u32> = CODE.as_chunks().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect();
-        let bindings =
-            [vk::VertexInputBindingDescription { binding: 0, stride: size_of::<Quad>() as u32, input_rate: vk::VertexInputRate::INSTANCE }];
-        let mut location = 0..;
-        let inputs = INPUTS.map(|(_, offset)| vk::VertexInputAttributeDescription {
-            location: location.next().unwrap_or_default(),
-            binding: 0,
-            format: vk::Format::R32G32B32A32_SFLOAT,
-            offset,
-        });
-        let input =
-            vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&inputs);
-        let strip = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
-        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().line_width(1.);
-        let samples = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let over = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::ONE)
-            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-            .src_alpha_blend_factor(vk::BlendFactor::ONE)
-            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&over);
-        let dynamic =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
-        // SAFETY: live objects of one device; every description lives through its call.
-        unsafe {
-            let module = self.device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None).map_err(error)?;
-            let stage = |kind, name: &'static CStr| vk::PipelineShaderStageCreateInfo::default().stage(kind).module(module).name(name);
-            let stages = [stage(vk::ShaderStageFlags::VERTEX, c"vertex"), stage(vk::ShaderStageFlags::FRAGMENT, c"pixel")];
-            let desc = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
-                .vertex_input_state(&input)
-                .input_assembly_state(&strip)
-                .viewport_state(&viewport)
-                .rasterization_state(&raster)
-                .multisample_state(&samples)
-                .color_blend_state(&blend)
-                .dynamic_state(&dynamic)
-                .layout(self.layout)
-                .render_pass(self.pass);
-            let made = self.device.create_graphics_pipelines(vk::PipelineCache::null(), &[desc], None);
-            self.device.destroy_shader_module(module, None);
-            made.map(|pipelines| pipelines[0]).map_err(|(_, result)| error(result))
-        }
-    }
 }
 
 impl Drop for Pipeline {
@@ -159,6 +113,57 @@ impl Drop for Pipeline {
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_render_pass(self.pass, None);
         }
+    }
+}
+
+/// `inputs`: four floats each of an instance, by their places in it.
+pub unsafe fn graphics(
+    device: &Device,
+    pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    code: &[u8],
+    inputs: &[u32],
+    stride: usize,
+) -> Result<vk::Pipeline> {
+    let words: Vec<u32> = code.as_chunks().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect();
+    let bindings = [vk::VertexInputBindingDescription { binding: 0, stride: stride as u32, input_rate: vk::VertexInputRate::INSTANCE }];
+    let input =
+        |(location, &offset)| vk::VertexInputAttributeDescription { location, binding: 0, format: vk::Format::R32G32B32A32_SFLOAT, offset };
+    let inputs: Vec<_> = (0..).zip(inputs).map(input).collect();
+    let input =
+        vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&inputs);
+    let strip = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
+    let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+    let raster = vk::PipelineRasterizationStateCreateInfo::default().line_width(1.);
+    let samples = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let over = [vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::ONE)
+        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .src_alpha_blend_factor(vk::BlendFactor::ONE)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&over);
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
+    // SAFETY: live objects of one device; every description lives through its call.
+    unsafe {
+        let module = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None).map_err(error)?;
+        let stage = |kind, name: &'static CStr| vk::PipelineShaderStageCreateInfo::default().stage(kind).module(module).name(name);
+        let stages = [stage(vk::ShaderStageFlags::VERTEX, c"vertex"), stage(vk::ShaderStageFlags::FRAGMENT, c"pixel")];
+        let desc = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&input)
+            .input_assembly_state(&strip)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&samples)
+            .color_blend_state(&blend)
+            .dynamic_state(&dynamic)
+            .layout(layout)
+            .render_pass(pass);
+        let made = device.create_graphics_pipelines(vk::PipelineCache::null(), &[desc], None);
+        device.destroy_shader_module(module, None);
+        made.map(|pipelines| pipelines[0]).map_err(|(_, result)| error(result))
     }
 }
 

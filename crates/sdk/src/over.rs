@@ -58,7 +58,7 @@ impl Over {
 fn places(scene: &Scene, size: (u32, u32)) -> Vec<Place> {
     let view = scene.memory.as_ref().zip(scene.lens).and_then(|(memory, lens)| View::by(memory, lens, size));
     let Some(view) = view else { return Vec::new() };
-    let place = |&Mark { at, sprite }: &Mark| {
+    let place = |&Mark { at, sprite, .. }: &Mark| {
         let pixel = view.pixel(at)?;
         // Not of one far beyond the frame, as beside the camera.
         let near = |at: f32, side: u32| (-(side as f32)..2. * side as f32).contains(&at);
@@ -77,7 +77,7 @@ impl Way for Over {
 
     fn frame(&self) -> Result<Option<Frame>> {
         if let Some(area) = self.window.game().area() {
-            self.frame.set(Some(Frame { size: (area.width, area.height), adapter: self.window.adapter() }));
+            self.frame.set(Some(Frame { size: (area.width, area.height), adapter: self.window.adapter(), bodies: false }));
         }
         Ok(self.frame.get())
     }

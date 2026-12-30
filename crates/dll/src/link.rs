@@ -1,8 +1,13 @@
 //! The host's end of things: its block of memory, its life and its call.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    ptr::NonNull,
+    slice,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
-use protocol::{Block, Header, Status, VERSION};
+use protocol::{Block, Header, Shader, Status, VERSION};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -14,17 +19,17 @@ use windows::{
             },
         },
     },
-    core::HSTRING,
+    core::{HSTRING, Owned},
 };
 
 use crate::error::{Error, Result};
 
 pub struct Link {
     block: *const Block,
-    #[cfg(feature = "depth")]
-    extended: bool,
     host: HANDLE,
     events: HANDLE,
+    /// The app's.
+    pub shader: Option<Arc<Shader>>,
 }
 
 // SAFETY: the block is atomics only, the handles serve any thread.
@@ -37,19 +42,12 @@ impl Link {
         let name = HSTRING::from(protocol::block_name(std::process::id()));
         // SAFETY: the view outlives the mapping's handle, `Link` owns it until its drop.
         unsafe {
-            let mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, &name)?;
-            let bytes = if cfg!(feature = "depth") { size_of::<protocol::Extended>() } else { size_of::<Block>() };
-            let mut view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
-            #[cfg(feature = "depth")]
-            let extended = !view.Value.is_null();
-            if view.Value.is_null() && bytes > size_of::<Block>() {
-                view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Block>());
-            }
+            let mapping = Owned::new(OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, &name)?);
+            let mut view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Block>());
             let full = !view.Value.is_null();
             if !full {
-                view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Header>());
+                view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Header>());
             }
-            let _ = CloseHandle(mapping);
             let Some(header) = view.Value.cast::<Header>().as_ref() else { return Err(Error::empty()) };
             let version = header.version.load(Ordering::Acquire);
             if version != VERSION || !full {
@@ -62,13 +60,7 @@ impl Link {
                 return Err(Error::empty());
             }
             let block = view.Value.cast::<Block>();
-            let mut link = Self {
-                block,
-                #[cfg(feature = "depth")]
-                extended: extended && (*block).features.load(Ordering::Relaxed) & Block::OFFERS_PICKS != 0,
-                host: HANDLE::default(),
-                events: HANDLE::default(),
-            };
+            let mut link = Self { block, host: HANDLE::default(), events: HANDLE::default(), shader: None };
             link.host = OpenProcess(PROCESS_SYNCHRONIZE, false, header.host_pid.load(Ordering::Relaxed))
                 .inspect_err(|error| link.fail(&format!("the host's process: {error}")))?;
             // Dead, though something still holds its block.
@@ -77,6 +69,8 @@ impl Link {
             }
             link.events = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(protocol::input_name(std::process::id())))
                 .inspect_err(|error| link.fail(&format!("the host's event: {error}")))?;
+            link.shader = shader(*mapping, link.block().shader.load(Ordering::Relaxed) as usize)
+                .inspect_err(|error| link.fail(&format!("the app's shader: {error}")))?;
             Ok(link)
         }
     }
@@ -84,12 +78,6 @@ impl Link {
     pub fn block(&self) -> &Block {
         // SAFETY: mapped until the drop, any bytes make a valid block.
         unsafe { &*self.block }
-    }
-
-    #[cfg(feature = "depth")]
-    pub fn extended(&self) -> Option<&protocol::Extended> {
-        // SAFETY: both the mapped extent and the host offer were checked before acknowledging the extension.
-        self.extended.then(|| unsafe { &*self.block.cast::<protocol::Extended>() })
     }
 
     pub fn fail(&self, why: &str) {
@@ -101,6 +89,27 @@ impl Link {
     pub fn tell(&self) {
         // SAFETY: the link's own event; one not open yet only fails the call.
         let _ = unsafe { SetEvent(self.events) };
+    }
+}
+
+/// Bytes. The number comes from another process.
+const MAX_SHADER: usize = 1 << 20;
+
+/// `size`: of what lies after the block, or 0.
+unsafe fn shader(mapping: HANDLE, size: usize) -> Result<Option<Arc<Shader>>> {
+    if size == 0 {
+        return Ok(None);
+    }
+    if size > MAX_SHADER {
+        return Err(Error::new(format!("{size} bytes")));
+    }
+    // SAFETY: a view of our own; the host wrote these bytes before it told its version.
+    unsafe {
+        let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Block>() + size);
+        let block = NonNull::new(view.Value.cast::<Block>()).ok_or_else(Error::from_thread)?;
+        let bytes = slice::from_raw_parts(block.add(1).cast().as_ptr(), size).to_vec();
+        let _ = UnmapViewOfFile(view);
+        Ok(Some(Arc::new(bytes.into())))
     }
 }
 
@@ -120,26 +129,37 @@ impl Drop for Link {
 
 #[cfg(test)]
 #[test]
-fn a_host_with_only_the_header_can_read_why_the_dll_refused() -> Result<()> {
+fn a_host_gives_its_shader_or_reads_why_the_dll_refused() -> Result<()> {
     use windows::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         System::Memory::{CreateFileMappingW, PAGE_READWRITE},
     };
 
-    let name = HSTRING::from(protocol::block_name(std::process::id()));
-    let bytes = size_of::<Header>();
-    // SAFETY: the test owns this mapping with just the stable prefix.
+    let pid = std::process::id();
+    let name = HSTRING::from(protocol::block_name(pid));
+    // SAFETY: the test owns each mapping and stays within its bytes.
     unsafe {
-        let mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, bytes as u32, &name)?;
-        let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
-        let header = view.Value.cast::<Header>().as_ref().ok_or_else(Error::from_thread)?;
-        header.version.store(VERSION + 1, Ordering::Release);
-        assert!(Link::open().is_err());
-        assert_eq!(header.status.load(Ordering::Acquire), Status::Version as u32);
-        assert_eq!(header.note.read(), format!("protocol {VERSION} here, {} in the host", VERSION + 1));
-        UnmapViewOfFile(view)?;
-        Ok(CloseHandle(mapping)?)
+        let _events = Owned::new(CreateEventW(None, false, false, &HSTRING::from(protocol::input_name(pid)))?);
+        for (bytes, version) in [(size_of::<Header>(), VERSION + 1), (size_of::<Block>() + 3, VERSION)] {
+            let mapping = Owned::new(CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, bytes as u32, &name)?);
+            let view = MapViewOfFile(*mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
+            let header = view.Value.cast::<Header>().as_ref().ok_or_else(Error::from_thread)?;
+            header.version.store(version, Ordering::Release);
+            if version == VERSION {
+                let block = view.Value.cast::<Block>();
+                header.host_pid.store(pid, Ordering::Relaxed);
+                (*block).shader.store(3, Ordering::Relaxed);
+                block.add(1).cast::<[u8; 3]>().write([7, 8, 9]);
+                assert_eq!(Link::open()?.shader.as_deref().map(Shader::bytes), Some(&[7, 8, 9][..]));
+            } else {
+                assert!(Link::open().is_err());
+                assert_eq!(header.status.load(Ordering::Acquire), Status::Version as u32);
+                assert_eq!(header.note.read(), format!("protocol {VERSION} here, {version} in the host"));
+            }
+            UnmapViewOfFile(view)?;
+        }
     }
+    Ok(())
 }
 
 #[derive(PartialEq, Eq)]

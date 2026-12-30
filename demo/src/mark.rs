@@ -156,7 +156,7 @@ fn remember(made: &PathBuf, [x, y, z]: Vec3) -> Result<()> {
 }
 
 fn mark(at: Vec3) -> Mark {
-    Mark { at, from: 0, sprite: picture::DISC }
+    Mark { at, sprite: picture::DISC, ..Mark::default() }
 }
 
 fn grid(camera: Vec3, upward: usize) -> Vec<Mark> {

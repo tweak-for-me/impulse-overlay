@@ -3,9 +3,11 @@
 use std::{slice::from_ref, sync::Arc, time::Duration};
 
 use ash::{Device, vk};
+use protocol::Shader;
 
 use super::{
     Chain, Image, Use,
+    mapped::Mapped,
     pictures::Pictures,
     pipeline::{COLOUR, Pipeline},
     retirement::Retirement,
@@ -39,10 +41,9 @@ pub struct Renderer {
     pool: vk::CommandPool,
     lists: [[List; TURNS]; BANKS],
     fences: Vec<vk::Fence>,
-    /// Mapped for good, `MAX_QUADS` for each turn.
-    quads: vk::Buffer,
-    memory: vk::DeviceMemory,
-    quads_at: *mut Quad,
+    /// `MAX_QUADS` for each turn.
+    quads: Mapped<Quad>,
+    pub(in crate::draw) bodies: Result<super::bodies::Bodies>,
     turns: Turns,
     surfaces: Surfaces<Pictures>,
     retirement: Option<Retirement<Pictures>>,
@@ -105,12 +106,20 @@ struct Target {
 }
 
 impl Renderer {
-    pub fn new(driver: &'static Driver, (device, queue, format): Use) -> Result<Self> {
+    pub fn new(driver: &'static Driver, (device, queue, format): Use, shader: Option<&Shader>) -> Result<Self> {
         let device = Arc::new(driver.device(device));
         let family = driver.gpu.family_of(&device, queue).ok_or_else(|| Error::new("presents from a queue that cannot draw"))?;
         let pipeline = Pipeline::new(&device, format)?;
         // Whatever fails, what was made goes with it.
         let mut made = Self {
+            quads: Mapped::new(
+                &device,
+                &driver.gpu,
+                TURNS * MAX_QUADS,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::MemoryPropertyFlags::empty(),
+            )?,
+            bodies: super::bodies::Bodies::new(&device, driver, &pipeline, shader),
             pipeline,
             device: device.clone(),
             driver,
@@ -120,9 +129,6 @@ impl Renderer {
             pool: vk::CommandPool::null(),
             lists: Default::default(),
             fences: Vec::new(),
-            quads: vk::Buffer::null(),
-            memory: vk::DeviceMemory::null(),
-            quads_at: std::ptr::null_mut(),
             turns: Turns::default(),
             surfaces: Surfaces::default(),
             retirement: Retirement::start(),
@@ -142,17 +148,6 @@ impl Renderer {
                 let signalled = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
                 made.fences.push(device.create_fence(&signalled, None).map_err(error)?);
             }
-            let size = (TURNS * MAX_QUADS * size_of::<Quad>()) as u64;
-            let desc = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::VERTEX_BUFFER);
-            made.quads = device.create_buffer(&desc, None).map_err(error)?;
-            let needs = device.get_buffer_memory_requirements(made.quads);
-            let mapped = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-            let desc = vk::MemoryAllocateInfo::default()
-                .allocation_size(needs.size)
-                .memory_type_index(driver.gpu.memory_type(needs.memory_type_bits, mapped)?);
-            made.memory = device.allocate_memory(&desc, None).map_err(error)?;
-            device.bind_buffer_memory(made.quads, made.memory, 0).map_err(error)?;
-            made.quads_at = device.map_memory(made.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(error)?.cast();
         }
         Ok(made)
     }
@@ -204,7 +199,12 @@ impl Renderer {
         let (list, fence) = (self.lists[bank][now].buffer, self.fences[now]);
         // SAFETY: the GPU is done with this turn. Only the offset is recorded, not the vertices.
         unsafe {
-            std::ptr::copy_nonoverlapping(scene.quads.as_ptr(), self.quads_at.add(now * MAX_QUADS), scene.quads.len().min(MAX_QUADS));
+            std::ptr::copy_nonoverlapping(scene.quads.as_ptr(), self.quads.at.add(now * MAX_QUADS), scene.quads.len().min(MAX_QUADS));
+            if let Ok(bodies) = &self.bodies
+                && !scene.bodies.is_empty()
+            {
+                bodies.fill(now, scene);
+            }
         }
         if reuse.is_none() {
             self.write(list, now, &key)?;
@@ -257,15 +257,22 @@ impl Renderer {
             device.cmd_pipeline_barrier(list, shader, shader, vk::DependencyFlags::empty(), &[], &[], &barriers[..count]);
             let begin = vk::RenderPassBeginInfo::default().render_pass(self.pipeline.pass).framebuffer(key.frame).render_area(area);
             device.cmd_begin_render_pass(list, &begin, vk::SubpassContents::INLINE);
-            device.cmd_bind_pipeline(list, vk::PipelineBindPoint::GRAPHICS, self.pipeline.pipeline);
             let output = key.output.0.map(u32::to_ne_bytes);
             device.cmd_push_constants(list, self.pipeline.layout, vk::ShaderStageFlags::FRAGMENT, 0, output.as_flattened());
             device.cmd_set_viewport(list, 0, &[vk::Viewport { x: 0., y: 0., width, height, min_depth: 0., max_depth: 1. }]);
             device.cmd_set_scissor(list, 0, &[area]);
-            device.cmd_bind_vertex_buffers(list, 0, &[self.quads], &[(first * size_of::<Quad>()) as u64]);
+            let quads = || {
+                device.cmd_bind_pipeline(list, vk::PipelineBindPoint::GRAPHICS, self.pipeline.pipeline);
+                device.cmd_bind_vertex_buffers(list, 0, &[self.quads.buffer], &[(first * size_of::<Quad>()) as u64]);
+            };
+            quads();
             for batch in key.batches.iter().flatten() {
                 let set = self.pipeline.sets[self.surfaces.place(batch.layer, batch.slot)];
                 device.cmd_bind_descriptor_sets(list, vk::PipelineBindPoint::GRAPHICS, self.pipeline.layout, 0, &[set], &[]);
+                if let Some(bodies) = self.bodies.as_ref().ok().filter(|_| batch.bodies > 0) {
+                    bodies.draw(list, now, batch.bodies);
+                    quads();
+                }
                 device.cmd_draw(list, 4, batch.count as u32, 0, batch.first as u32);
             }
             device.cmd_end_render_pass(list);
@@ -367,8 +374,6 @@ impl Drop for Renderer {
         unsafe {
             self.fences.iter().for_each(|&fence| self.device.destroy_fence(fence, None));
             self.device.destroy_command_pool(self.pool, None);
-            self.device.destroy_buffer(self.quads, None);
-            self.device.free_memory(self.memory, None);
         }
     }
 }
@@ -380,9 +385,9 @@ fn replay_requires_the_same_commands_and_a_completed_turn() {
     let frame = vk::Framebuffer::from_raw(1);
     let extent = vk::Extent2D { width: 640, height: 480 };
     let mut scene = Scene::default();
-    let ui = Batch { session: 1, layer: 0, surface: 1, slot: 0, size: (8, 8), first: 0, count: 1 };
+    let ui = Batch { session: 1, layer: 0, surface: 1, slot: 0, size: (8, 8), first: 0, count: 1, bodies: 0 };
     scene.batches.push(ui);
-    scene.quads.push(Quad { place: [0.; 4], part: [0.; 4] });
+    scene.quads.push(Quad { place: [0.; 4], part: [0.; 4], tint: [1.; 4] });
     let key = Recording::new(frame, extent, &scene);
     let mut bank: [List; TURNS] = Default::default();
     bank[2].recording = Some(key);

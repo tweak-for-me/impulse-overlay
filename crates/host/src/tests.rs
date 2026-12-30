@@ -37,7 +37,7 @@ pub(crate) fn ready(host: &Host, api: Api, adapter: u64) {
 fn session_is_exclusive_and_has_a_bounded_handshake() -> Result<()> {
     let pid = target(1);
     assert!(Host::connect(0).is_err());
-    assert!(Host::with_options(pid, "bad/path", Options::default()).is_err());
+    assert!(Host::with_options(pid, "bad/path", &Options::default()).is_err());
     let host = Host::connect(pid)?;
     assert_eq!(Host::connect(pid).err().map(Error::from), Some(Error::Busy));
     let block = host.session.block();
@@ -67,26 +67,19 @@ fn session_is_exclusive_and_has_a_bounded_handshake() -> Result<()> {
 }
 
 #[test]
-fn marks_need_a_renderer_that_draws_them() -> Result<()> {
+fn marks_need_a_frame() -> Result<()> {
     let host = Host::connect(target(19))?;
     let world = WorldCopy { matrix: 1, ..WorldCopy::default() };
     assert!(host.show(&world).is_err());
     ready(&host, Api::D3D12, 0);
-    assert!(host.show(&world).is_err());
-    host.session.block().features.store(protocol::Block::WORLD, Relaxed);
     host.show(&world)
 }
 
 #[test]
-fn a_pick_needs_a_dll_and_an_api_with_depth() -> Result<()> {
+fn a_pick_needs_an_api_with_depth() -> Result<()> {
     let host = Host::connect(target(47))?;
     assert!(host.pick([0, 0]).is_err());
-    let features = &host.session.block().features;
-    assert_eq!(features.load(Relaxed), protocol::Block::OFFERS_PICKS);
-    features.store(protocol::Block::WORLD, Relaxed);
     ready(&host, Api::D3D11, 0);
-    assert!(host.pick([0, 0]).is_err());
-    features.store(protocol::Block::WORLD | protocol::Block::DEPTH, Relaxed);
     assert!(host.pick([640, 0]).is_err());
     assert!(host.pick([0, 480]).is_err());
     host.pick([639, 479])?;
@@ -102,7 +95,7 @@ fn a_pick_needs_a_dll_and_an_api_with_depth() -> Result<()> {
 
 #[test]
 fn cpu_updates_preserve_the_last_picture_and_leave_the_atlas_alone() -> Result<()> {
-    let mut host = Host::with_options(target(2), "test.dll", Options { force_pixels: true, ..Options::default() })?;
+    let mut host = Host::with_options(target(2), "test.dll", &Options { force_pixels: true, ..Options::default() })?;
     let size = (2, 2);
     let mut pixels = [32; 16];
     assert!(host.update(size, None, &pixels).is_err());

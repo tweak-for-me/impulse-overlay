@@ -46,7 +46,7 @@ mod tests {
         let mut lay_out = |regions: &[Region]| {
             block.layout.regions((64, 32), regions)?;
             scene.clear(&block);
-            let mark = Quad { place: [0.; 4], part: [0.; 4] };
+            let mark = Quad { place: [0.; 4], part: [0.; 4], tint: [1.; 4] };
             assert_eq!(scene.push(1, Picture::new(Api::D3D12, 1, 16, 16), std::iter::repeat_n(mark, MAX_MARKS)), MAX_MARKS);
             ui.show(&block, Api::D3D12, FRAME, &mut scene);
             let part = scene.quads.get(MAX_MARKS).map(|quad| quad.part);

@@ -1,12 +1,13 @@
 //! Direct3D 11: our own device state swapped in for one draw, the game's put back whole.
 
-#[cfg(feature = "depth")]
+mod bodies;
 mod depth;
 #[cfg(test)]
 mod tests;
 
 use std::cell::Cell;
 
+use protocol::Shader;
 use windows::{
     Win32::Graphics::{
         Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
@@ -19,7 +20,7 @@ use windows::{
 use super::{
     hdr::Output,
     pixels::Reads,
-    quad::{INPUTS, MAX_QUADS, PIXEL_10, Quad, VERTEX_10},
+    quad::{INPUT, INPUTS, MAX_QUADS, PIXEL_10, Quad, VERTEX_10},
     scene::{Batch, LAYERS, Scene, plain, texture_names},
 };
 use crate::error::{Error, Result};
@@ -32,7 +33,10 @@ pub struct Renderer {
     lock: Option<ID3D11Multithread>,
     /// Shaders and fixed state, set once. No target stays in it: it would keep the game from resizing.
     state: ID3DDeviceContextState,
+    /// Of the rectangles.
+    shaders: Shaders,
     quads: ID3D11Buffer,
+    pub(super) bodies: Result<bodies::Bodies>,
     output: ID3D11Buffer,
     last: Cell<Option<Output>>,
     surfaces: [Option<Surface>; LAYERS],
@@ -77,8 +81,47 @@ struct Surface {
     pictures: Vec<ID3D11ShaderResourceView>,
 }
 
+/// With what they take from the vertex buffer of a slot.
+struct Shaders {
+    layout: Option<ID3D11InputLayout>,
+    vertex: Option<ID3D11VertexShader>,
+    pixel: Option<ID3D11PixelShader>,
+}
+
+impl Shaders {
+    fn new(device: &ID3D11Device, vertex: &[u8], pixel: &[u8], inputs: &[u32], slot: u32) -> Result<Self> {
+        let input = |(index, &offset)| D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: INPUT,
+            SemanticIndex: index,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            InputSlot: slot,
+            AlignedByteOffset: offset,
+            InputSlotClass: D3D11_INPUT_PER_INSTANCE_DATA,
+            InstanceDataStepRate: 1,
+        };
+        let inputs: Vec<_> = (0..).zip(inputs).map(input).collect();
+        let mut made = Self { layout: None, vertex: None, pixel: None };
+        // SAFETY: the descriptions and the code live through the calls.
+        unsafe {
+            device.CreateInputLayout(&inputs, vertex, Some(&mut made.layout))?;
+            device.CreateVertexShader(vertex, None, Some(&mut made.vertex))?;
+            device.CreatePixelShader(pixel, None, Some(&mut made.pixel))?;
+        }
+        Ok(made)
+    }
+
+    fn set(&self, context: &ID3D11DeviceContext1) {
+        // SAFETY: live objects of the context's device.
+        unsafe {
+            context.IASetInputLayout(self.layout.as_ref());
+            context.VSSetShader(self.vertex.as_ref(), None);
+            context.PSSetShader(self.pixel.as_ref(), None);
+        }
+    }
+}
+
 impl Renderer {
-    pub fn new(device: ID3D11Device) -> Result<Self> {
+    pub fn new(device: ID3D11Device, shader: Option<&Shader>) -> Result<Self> {
         let device1: ID3D11Device1 = device.cast()?;
         // SAFETY: live objects of one device, every out pointer is ours.
         unsafe {
@@ -94,7 +137,8 @@ impl Renderer {
                 None,
                 Some(&mut state),
             )?;
-            let (quads, lock) = (quad_buffer(&device)?, context.cast().ok());
+            let quads = dynamic(&device, MAX_QUADS * size_of::<Quad>(), D3D11_BIND_VERTEX_BUFFER)?;
+            let lock = context.cast().ok();
             let state = state.ok_or_else(Error::empty)?;
             let mut output = None;
             let desc = D3D11_BUFFER_DESC { ByteWidth: 16, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
@@ -109,6 +153,8 @@ impl Renderer {
             }
             let renderer = Self {
                 state,
+                shaders: Shaders::new(&device, VERTEX_10, PIXEL_10, &INPUTS, 0)?,
+                bodies: bodies::Bodies::new(&device, shader),
                 device,
                 device1,
                 context,
@@ -183,13 +229,13 @@ impl Renderer {
                 self.surfaces[batch.layer] = Some(surface);
             }
         }
-        // SAFETY: live objects of one device, on the thread that presents, which owns the context; the buffer holds `MAX_QUADS`.
+        fill(&self.context, &self.quads, &scene.quads[..scene.quads.len().min(MAX_QUADS)])?;
+        let bodies = self.bodies.as_ref().ok().filter(|_| !scene.bodies.is_empty());
+        if let Some(bodies) = bodies {
+            bodies.fill(&self.context, scene)?;
+        }
+        // SAFETY: live objects of one device, on the thread that presents, which owns the context.
         unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&self.quads, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
-            std::ptr::copy_nonoverlapping(scene.quads.as_ptr(), mapped.pData.cast(), scene.quads.len().min(MAX_QUADS));
-            self.context.Unmap(&self.quads, 0);
-
             let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
             let multisampled = desc.SampleDesc.Count > 1;
             let view = D3D11_RENDER_TARGET_VIEW_DESC {
@@ -207,6 +253,10 @@ impl Renderer {
                 for batch in &scene.batches {
                     let picture = self.surfaces[batch.layer].as_ref().and_then(|surface| surface.pictures.get(batch.slot).cloned());
                     context.PSSetShaderResources(0, Some(&[picture]));
+                    if let Some(bodies) = bodies.filter(|_| batch.bodies > 0) {
+                        bodies.draw(context, batch.bodies);
+                        self.shaders.set(context);
+                    }
                     context.DrawInstanced(4, batch.count as u32, 0, batch.first as u32);
                 }
                 context.OMSetRenderTargets(None, None);
@@ -248,15 +298,7 @@ impl Renderer {
     }
 
     fn set_up(&self) -> Result<()> {
-        let (mut layout, mut vertex, mut pixel, mut sampler, mut blend, mut rasterizer) = (None, None, None, None, None, None);
-        let input = |(name, offset)| D3D11_INPUT_ELEMENT_DESC {
-            SemanticName: name,
-            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-            AlignedByteOffset: offset,
-            InputSlotClass: D3D11_INPUT_PER_INSTANCE_DATA,
-            InstanceDataStepRate: 1,
-            ..Default::default()
-        };
+        let (mut sampler, mut blend, mut rasterizer) = (None, None, None);
         let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
         let sampler_desc = D3D11_SAMPLER_DESC {
             Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -277,21 +319,17 @@ impl Renderer {
             RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
         };
         let raster_desc = D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, ..Default::default() };
-        // SAFETY: the descriptions and the code live through the calls.
+        // SAFETY: the descriptions live through the calls.
         unsafe {
-            self.device.CreateInputLayout(&INPUTS.map(input), VERTEX_10, Some(&mut layout))?;
-            self.device.CreateVertexShader(VERTEX_10, None, Some(&mut vertex))?;
-            self.device.CreatePixelShader(PIXEL_10, None, Some(&mut pixel))?;
             self.device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
             self.device.CreateBlendState(&blend_desc, Some(&mut blend))?;
             self.device.CreateRasterizerState(&raster_desc, Some(&mut rasterizer))?;
             self.in_own_state(|context| {
                 context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                context.IASetInputLayout(layout.as_ref());
                 let stride = size_of::<Quad>() as u32;
                 context.IASetVertexBuffers(0, 1, Some(&Some(self.quads.clone())), Some(&stride), Some(&0));
-                context.VSSetShader(vertex.as_ref(), None);
-                context.PSSetShader(pixel.as_ref(), None);
+                self.shaders.set(context);
+                self.bodies.iter().for_each(|bodies| bodies.set_up(context));
                 context.PSSetConstantBuffers(0, Some(&[Some(self.output.clone())]));
                 context.PSSetSamplers(0, Some(&[sampler]));
                 context.OMSetBlendState(blend.as_ref(), None, u32::MAX);
@@ -302,11 +340,11 @@ impl Renderer {
     }
 }
 
-fn quad_buffer(device: &ID3D11Device) -> Result<ID3D11Buffer> {
+fn dynamic(device: &ID3D11Device, size: usize, bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
     let desc = D3D11_BUFFER_DESC {
-        ByteWidth: (MAX_QUADS * size_of::<Quad>()) as u32,
+        ByteWidth: size as u32,
         Usage: D3D11_USAGE_DYNAMIC,
-        BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+        BindFlags: bind.0 as u32,
         CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
         ..Default::default()
     };
@@ -314,4 +352,16 @@ fn quad_buffer(device: &ID3D11Device) -> Result<ID3D11Buffer> {
     // SAFETY: the description lives through the call.
     unsafe { device.CreateBuffer(&desc, None, Some(&mut buffer))? };
     buffer.ok_or_else(Error::empty)
+}
+
+/// No more of `items` than the buffer holds.
+fn fill<T: Copy>(context: &ID3D11DeviceContext1, buffer: &ID3D11Buffer, items: &[T]) -> Result<()> {
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: a dynamic buffer of ours, on the thread that owns the context; the caller counted.
+    unsafe {
+        context.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+        std::ptr::copy_nonoverlapping(items.as_ptr(), mapped.pData.cast(), items.len());
+        context.Unmap(buffer, 0);
+    }
+    Ok(())
 }

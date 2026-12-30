@@ -19,7 +19,7 @@ pub use layout::{Layout, LayoutCopy, MAX_REGIONS, Region};
 pub use note::Note;
 pub use pick::{Pick, Picks, Request};
 pub use timing::{Publication, Sample, Timings};
-pub use types::{InputEvent, Sprite};
+pub use types::{Code, InputEvent, Shader, Shape, Sprite, Stand};
 pub use world::{MAX_MARKS, Mark, World, WorldCopy};
 
 /// The release line, `major.minor`: a host and a DLL of one line understand each other, whatever their patches.
@@ -87,8 +87,6 @@ pub struct Block {
     pub format: AtomicU32,
     /// Marks in the last frame.
     pub shown: AtomicU32,
-    /// Host offer at startup, then DLL capabilities before Hooked.
-    pub features: AtomicU32,
     pub presents: AtomicU64,
     pub drawn: AtomicU64,
     /// CPU time of every draw together.
@@ -97,39 +95,30 @@ pub struct Block {
     pub worst_ns: AtomicU64,
     /// A replacement renderer cannot retire the previous renderer's GPU reads.
     pub generation: AtomicU64,
+    /// Not 0 while the renderer of now draws bodies with the app's shader.
+    pub bodies: AtomicU32,
 
     // Written by the host.
     /// A new host may start before the previous GPU resources have retired.
     pub session: AtomicU64,
+    /// The size of the app's `Shader`, before `version`: its bytes lie right after the block. 0 for none.
+    pub shader: AtomicU32,
     /// The UI image. Its placements can change without new pixels.
     pub picture: Layer,
     /// The marks' sprites, independent of the UI.
     pub atlas: Layer,
     pub layout: Layout,
     pub world: World,
+    pub aiming: Aiming,
 
     // Written by both.
     pub input: Input,
+    pub picks: Picks,
     pub timings: Timings,
     vulkan_copy_limit: AtomicU64,
 }
 
-/// An optional tail. A 0.1.0 host maps only `Block`; a 0.1.0 DLL ignores the offer.
-#[repr(C)]
-pub struct Extended {
-    pub block: Block,
-    pub picks: Picks,
-    pub aiming: Aiming,
-}
-
-const _: () = assert!(std::mem::offset_of!(Extended, picks) == 72_152 && size_of::<Extended>() == 72_656);
-
 impl Block {
-    /// Bit 31 offered a shorter experimental mailbox without the miss note.
-    pub const OFFERS_PICKS: u32 = 1 << 30;
-    pub const WORLD: u32 = 1;
-    pub const DEPTH: u32 = 2;
-
     pub fn set_vulkan_copy_limit(&self, width: u32, height: u32) {
         self.vulkan_copy_limit.store((u64::from(width) << 32) | u64::from(height), std::sync::atomic::Ordering::Relaxed);
     }
@@ -174,15 +163,16 @@ impl Api {
         matches!(self, Self::D3D12 | Self::Vulkan)
     }
 
+    /// The depth of its frames can be read.
+    pub fn has_depth(self) -> bool {
+        matches!(self, Self::D3D11 | Self::D3D12 | Self::Vulkan)
+    }
+
     pub fn supports_pixels(self) -> bool {
         matches!(self, Self::OpenGl | Self::D3D9)
     }
 }
 
 const _: () = assert!(size_of::<Header>() == 268 && std::mem::offset_of!(Block, api) == 268);
-const _: () = assert!(
-    size_of::<Block>() == 376 + size_of::<Layout>() + size_of::<World>() + size_of::<Input>() + size_of::<Timings>()
-        && align_of::<Block>() == 8
-);
 // A 64-bit app shares it with the DLL for 32-bit games.
-const _: () = assert!(size_of::<Block>() == 72_152);
+const _: () = assert!(size_of::<Block>() == 85_488 && align_of::<Block>() == 8);

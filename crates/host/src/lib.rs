@@ -38,20 +38,24 @@ use storage::Mapping;
 use upload::{Surface, Uploads};
 
 pub use gpu::{GpuPriority, open_shared};
-pub use protocol::{Aim, Api, InputEvent, MAX_MARKS, MAX_REGIONS, Mark, Pick, Publication, Region, Sample, Sprite, WorldCopy};
+pub use protocol::{
+    Aim, Api, InputEvent, MAX_MARKS, MAX_REGIONS, Mark, Pick, Publication, Region, Sample, Shader, Shape, Sprite, Stand, WorldCopy,
+};
 pub use session::{Counters, Game, Timings, Waker};
 pub use tiles::{Tile, TileHistory};
 pub use types::{Error, Fence, Layer, Rect, Shared};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// CPU upload preferences. Direct GPU rendering always uses the producer's D3D11 device.
-#[derive(Clone, Copy, Default)]
+/// CPU upload preferences, for direct GPU rendering always uses the producer's D3D11 device, and what draws the bodies.
+#[derive(Clone, Default)]
 pub struct Options {
     /// Skip OpenGL and D3D9Ex texture sharing.
     pub force_pixels: bool,
     /// Use D3D11 instead of COPY for CPU uploads to D3D12 and Vulkan readers.
     pub force_d3d11: bool,
+    /// Without it no body stands at a mark.
+    pub shader: Option<Shader>,
 }
 
 /// One host per renderer, owned by the application's render thread.
@@ -68,13 +72,13 @@ pub struct Host {
 impl Host {
     /// The renderer must already be running or start independently. This never loads a DLL.
     pub fn connect(pid: u32) -> Result<Self> {
-        Self::with_options(pid, "impulse_overlay.dll", Options::default())
+        Self::with_options(pid, "impulse_overlay.dll", &Options::default())
     }
 
     /// `renderer` is the renderer's file name, not a path.
-    pub fn with_options(pid: u32, renderer: &str, options: Options) -> Result<Self> {
+    pub fn with_options(pid: u32, renderer: &str, options: &Options) -> Result<Self> {
         let host = Self {
-            session: Session::new(pid, renderer)?,
+            session: Session::new(pid, renderer, options.shader.as_ref())?,
             picture: None,
             atlas: None,
             layers: layers::Layers::default(),

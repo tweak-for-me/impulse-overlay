@@ -15,6 +15,7 @@ overlay-host = { path = "crates/host" }
 overlay-inject = { path = "crates/inject" }
 overlay-scan = { path = "crates/scan" }
 overlay-sdk = { path = "crates/sdk" }
+overlay-shader = { path = "crates/shader" }
 overlay-window = { path = "crates/window" }
 protocol = { package = "overlay-protocol", path = "crates/protocol" }
 types = { package = "overlay-types", path = "crates/types" }

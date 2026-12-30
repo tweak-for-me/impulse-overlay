@@ -11,7 +11,11 @@ use windows::{
     core::HSTRING,
 };
 
-use super::{hdr::Output, quad::Quad};
+use super::{
+    body::{Body, Stage},
+    hdr::Output,
+    quad::Quad,
+};
 
 pub const UI: usize = 0;
 /// The marks' sprites.
@@ -29,6 +33,8 @@ pub struct Batch {
     pub slot: usize,
     pub first: usize,
     pub count: usize,
+    /// Of the scene's, with their icons from this picture, below its rectangles.
+    pub bodies: usize,
 }
 
 impl Batch {
@@ -57,6 +63,8 @@ pub struct Scene {
     session: u64,
     pub quads: Vec<Quad>,
     pub batches: Vec<Batch>,
+    pub bodies: Vec<Body>,
+    pub stage: Stage,
 }
 
 impl Scene {
@@ -66,6 +74,7 @@ impl Scene {
         self.session = block.session.load(Relaxed);
         self.quads.clear();
         self.batches.clear();
+        self.bodies.clear();
     }
 
     /// Layers the host hid, also since they came in: they come back with another surface.
@@ -80,7 +89,8 @@ impl Scene {
         let first = self.quads.len();
         self.quads.extend(quads);
         let count = self.quads.len() - first;
-        if count > 0 {
+        let bodies = if layer == ATLAS { self.bodies.len() } else { 0 };
+        if count + bodies > 0 {
             self.batches.push(Batch {
                 session: self.session,
                 layer,
@@ -89,9 +99,15 @@ impl Scene {
                 slot: picture.slot as usize,
                 first,
                 count,
+                bodies,
             });
         }
         count
+    }
+
+    /// For the picture of this frame.
+    pub fn stage(&self) -> Stage {
+        Stage { output: self.output, ..self.stage }
     }
 }
 
@@ -102,7 +118,7 @@ fn a_superseded_surface_is_a_miss_not_a_renderer_failure() {
 
     // SAFETY: all protocol fields allow zero.
     let block: Block = unsafe { std::mem::zeroed() };
-    let batch = Batch { session: 1, layer: ATLAS, surface: 2, slot: 1, first: 0, count: 1, size: (8, 8) };
+    let batch = Batch { session: 1, layer: ATLAS, surface: 2, slot: 1, first: 0, count: 1, bodies: 0, size: (8, 8) };
     let failed = || batch.import::<()>(&block, Err(Error::empty()));
     block.atlas.show(Picture::new(Api::Vulkan, 2, 8, 8));
     assert!(failed().is_err());

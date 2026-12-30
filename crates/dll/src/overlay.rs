@@ -1,6 +1,5 @@
 //! One Present of the game: the host's last whole frame goes over it.
 
-#[cfg(feature = "depth")]
 mod depths;
 mod owner;
 mod ui;
@@ -16,13 +15,11 @@ use std::{
 };
 
 use protocol::{Api, Block, Status};
-#[cfg(feature = "world")]
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{GA_ROOT, GetAncestor},
 };
 
-#[cfg(feature = "world")]
 use crate::world::asked;
 use crate::{
     draw::{Frame, Home, Renderer, Scene, Source, Target},
@@ -30,7 +27,6 @@ use crate::{
     input,
     link::{Attach, Link},
 };
-#[cfg(feature = "depth")]
 pub use depths::look;
 use owner::{Owner, Rank};
 use ui::Ui;
@@ -50,7 +46,6 @@ struct Overlay {
     guess: Guess,
     scene: Scene,
     ui: Ui,
-    #[cfg(feature = "world")]
     world: crate::world::World,
     errors: u32,
 }
@@ -59,12 +54,7 @@ struct Overlay {
 pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) {
     let link = Arc::new(link);
     WINDOW.store(0, Ordering::Release);
-    #[cfg(feature = "world")]
     asked::reset();
-    let features = if cfg!(feature = "world") { Block::WORLD } else { 0 };
-    #[cfg(feature = "depth")]
-    let features = features | if link.extended().is_some() { Block::DEPTH } else { 0 };
-    link.block().features.store(features, Ordering::Relaxed);
     link.block().header.status.store(Status::Hooked as u32, Ordering::Release);
     *OVERLAY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Overlay {
         renderer: None,
@@ -73,11 +63,9 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
         guess: Guess::default(),
         scene: Scene::default(),
         ui: Ui::default(),
-        #[cfg(feature = "world")]
         world: Default::default(),
         errors: 0,
     });
-    #[cfg(feature = "depth")]
     depths::serve(Some(link.clone()));
     CONNECTED.store(true, Ordering::Release);
     let window = || WINDOW.load(Ordering::Acquire);
@@ -87,7 +75,6 @@ pub fn serve(link: Link, attach: &Attach, graphics: impl Fn(&Arc<Link>, isize)) 
         graphics(&link, window());
     });
     CONNECTED.store(false, Ordering::Release);
-    #[cfg(feature = "depth")]
     depths::serve(None);
     OVERLAY.lock().unwrap_or_else(PoisonError::into_inner).take();
 }
@@ -97,7 +84,6 @@ pub fn connected() -> bool {
 }
 
 /// Whether a frame of `window` may be the one drawn into. Of a swap chain older than us it is a guess, and may be none.
-#[cfg(feature = "world")]
 pub fn over(window: HWND) -> bool {
     let ours = HWND(WINDOW.load(Ordering::Acquire) as *mut _);
     // SAFETY: a plain query.
@@ -108,13 +94,12 @@ pub fn over(window: HWND) -> bool {
 /// Before the game destroys what is drawn with or into: waits for a frame under way. `goes`: the renderer too.
 pub fn leave(goes: impl FnOnce(&mut Renderer) -> bool) {
     if let Some(overlay) = OVERLAY.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-        overlay.renderer.take_if(goes);
+        overlay.let_go(goes);
     }
 }
 
 /// The game has another swap chain instead.
 pub fn retire(source: Source) {
-    #[cfg(feature = "world")]
     asked::retire(source);
     if let Some(overlay) = OVERLAY.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         overlay.owner.forget(source);
@@ -124,7 +109,6 @@ pub fn retire(source: Source) {
 /// Never waits for another thread and never lets a panic into the game.
 pub fn draw(target: &Target) {
     let Ok(mut overlay) = OVERLAY.try_lock() else {
-        #[cfg(feature = "world")]
         asked::next(target.frame().source, false);
         return;
     };
@@ -148,7 +132,6 @@ impl Overlay {
         if !self.owner.takes(frame.source, window, Rank::of(&frame), started) {
             return;
         }
-        #[cfg(feature = "world")]
         asked::next(frame.source, true);
         WINDOW.store(window.0 as isize, Ordering::Release);
         let result = self.try_present(target, &frame);
@@ -176,9 +159,9 @@ impl Overlay {
             }
             Err(error) => {
                 // A failed Vulkan renderer is polled until its earlier submissions finish.
-                self.renderer.take_if(|renderer| !renderer.busy());
+                self.let_go(|renderer| !renderer.busy());
                 self.errors += 1;
-                block.header.note.write(&format!("draw: {error}"));
+                self.link.block().header.note.write(&format!("draw: {error}"));
                 if self.errors == Self::MAX_ERRORS {
                     CONNECTED.store(false, Ordering::Release);
                     self.link.fail(&format!("draw: {error}"));
@@ -187,44 +170,53 @@ impl Overlay {
         }
     }
 
+    fn let_go(&mut self, goes: impl FnOnce(&mut Renderer) -> bool) {
+        if self.renderer.take_if(goes).is_some() {
+            self.link.block().bodies.store(0, Ordering::Release);
+            self.link.tell();
+        }
+    }
+
     /// False when there is nothing to draw, or not yet.
     fn try_present(&mut self, target: &Target, frame: &Frame) -> Result<bool> {
-        let block = self.link.block();
         if let Some(renderer) = &self.renderer
             && !renderer.serves(target)
         {
             if renderer.busy() {
                 return Ok(false);
             }
-            self.renderer = None;
+            self.let_go(|_| true);
         }
+        let block = self.link.block();
         let replaced = self.renderer.is_none();
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
-            none => none.insert(Renderer::new(target)?),
+            none => none.insert(Renderer::new(target, self.link.shader.as_ref())?),
         };
         let known = [&block.width, &block.height, &block.format].map(|cell| cell.load(Ordering::Relaxed));
         if replaced || [frame.width, frame.height, frame.format] != known {
             tell(block, frame, renderer.home(target)?, replaced);
             self.link.tell();
         }
+        let made = replaced || renderer.coming();
         if !renderer.ready()? {
             return Ok(false);
+        }
+        if made {
+            let why = renderer.bodiless();
+            block.bodies.store(why.is_none().into(), Ordering::Release);
+            if let Some(why) = why.filter(|_| self.link.shader.is_some()) {
+                block.header.note.write(&format!("bodies: {why}"));
+            }
+            self.link.tell();
         }
         let Some(api) = Api::from_id(block.api.load(Ordering::Relaxed)) else { return Ok(false) };
         let size = [frame.width as f32, frame.height as f32];
         self.scene.clear(block);
-        #[cfg(feature = "depth")]
-        let extended = self.link.extended();
-        #[cfg(feature = "depth")]
-        if let Some(extended) = extended {
-            self.world.aim(&extended.aiming, [frame.width, frame.height]);
-        }
+        self.world.aim(&block.aiming, [frame.width, frame.height]);
         // Marks below, the UI above.
-        #[cfg(feature = "world")]
         self.world.show(block, api, size, &mut self.scene);
-        #[cfg(feature = "depth")]
-        if extended.is_some_and(|extended| self.world.look(extended, frame, target, renderer)) {
+        if self.world.look(block, frame, target, renderer) {
             self.link.tell();
         }
         if !input::silent() {

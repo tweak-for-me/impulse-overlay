@@ -233,7 +233,7 @@ mod tests {
         let mut turns = Turns::default();
         let mut scene = Scene::default();
         let session = u64::from(std::process::id()) << 32;
-        let atlas = Batch { session, layer: 1, surface: 1, size: (8, 8), slot: 0, first: 0, count: 1 };
+        let atlas = Batch { session, layer: 1, surface: 1, size: (8, 8), slot: 0, first: 0, count: 1, bodies: 0 };
         let missing = Batch { layer: 0, surface: 2, ..atlas };
         // SAFETY: zero is the initial state of the protocol.
         let block: protocol::Block = unsafe { std::mem::zeroed() };
@@ -322,7 +322,7 @@ mod tests {
     fn a_missed_import_keeps_the_old_half_until_both_queues_finish() -> Result<()> {
         let mut surfaces = Surfaces::default();
         let mut turns = Turns::default();
-        let mut batch = Batch { session: 1, layer: 0, surface: 1, size: (8, 8), slot: 2, first: 0, count: 1 };
+        let mut batch = Batch { session: 1, layer: 0, surface: 1, size: (8, 8), slot: 2, first: 0, count: 1, bodies: 0 };
         let open = |_: &Batch, place| Ok(Some(place));
         let atlas = Batch { layer: 1, surface: 4, ..batch };
         assert!(surfaces.follow(&[batch, atlas], open)?);
@@ -358,7 +358,7 @@ mod tests {
         let (mut surfaces, mut turns) = (Surfaces::default(), Turns::default());
         // SAFETY: zero is the initial state of the protocol.
         let block: protocol::Block = unsafe { std::mem::zeroed() };
-        let batch = |surface| Batch { session: 1, layer: 1, surface, size: (8, 8), slot: 0, first: 0, count: 1 };
+        let batch = |surface| Batch { session: 1, layer: 1, surface, size: (8, 8), slot: 0, first: 0, count: 1, bodies: 0 };
         let open = |_: &Batch, place| Ok(Some(place));
         assert_eq!(surfaces.follow(&[batch(1)], open), Ok(true));
         surfaces.submit(&mut turns, 2, &[batch(1)]);
