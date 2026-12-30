@@ -60,6 +60,12 @@ impl Depth {
         self.z_at_eye > 0.
     }
 
+    /// The same planes, but it grows the other way: one minus what the matrix gives.
+    pub fn backwards(self) -> Self {
+        let z = [0, 1, 2].map(|i| f64::from(self.axes[2][i]) - self.z[i]);
+        Self { z, z_at_eye: -self.z_at_eye, ..self }
+    }
+
     /// The point to mark, in world units. `uv` is the sample centre from the top left, e.g. (0.5, 0.5) for the crosshair.
     /// Both depth endpoints are reserved for clears: a game can clear the scene and the UI in opposite directions.
     pub fn pick(&self, uv: [f32; 2], sample: f32) -> Option<Vec3> {

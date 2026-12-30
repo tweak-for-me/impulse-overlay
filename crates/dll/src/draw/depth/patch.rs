@@ -79,6 +79,15 @@ impl Click {
 }
 
 impl Sample {
+    /// Whether nearly all of the net lies right before the camera, for a depth that grows as told. None: it is empty.
+    pub fn crowds(&self, reversed: bool) -> Option<bool> {
+        // Nearer than 1.11 near planes. Told the wrong way, all that is farther than ten of them comes out there.
+        const NEAREST: f32 = 0.9;
+        let nears = self.net.iter().filter(|depth| shows(**depth)).map(|depth| if reversed { *depth } else { 1. - depth });
+        let (all, near) = nears.fold((0, 0), |(all, near), depth| (all + 1, near + usize::from(depth > NEAREST)));
+        (all > 0).then_some(near * 10 > all * 9)
+    }
+
     /// Of a texture whose top is the screen's bottom.
     pub fn turned(mut self) -> Self {
         (self.at[1], self.corner[1], self.step[1]) = (1. - self.at[1], 1. - self.corner[1], -self.step[1]);

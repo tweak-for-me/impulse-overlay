@@ -240,6 +240,7 @@ impl World {
                 }
                 Ok(Some(sample)) => {
                     let sample = if upside_down { sample.turned() } else { sample };
+                    let projection = self.eye.drew(projection, &sample);
                     let covered = self.walls.tell(&projection, &sample);
                     self.stand(covered);
                     if ask == Ask::Walls {

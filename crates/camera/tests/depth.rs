@@ -31,6 +31,9 @@ fn one_surface_in_both_layouts_and_both_depth_directions() {
                 for m in [m, std::array::from_fn(|i| m[i % 4 * 4 + i / 4])] {
                     let at = Depth::of(&m, ASPECT, flip).unwrap().pick(uv, a + b / 25.).unwrap();
                     near(at, point, 0.002);
+                    let other = Depth::of(&m, ASPECT, flip).unwrap().backwards();
+                    assert_eq!(other.reversed(), !reversed);
+                    near(other.pick(uv, 1. - (a + b / 25.)).unwrap(), point, 0.002);
                     let [x, y] = Camera::of(&m, ASPECT).unwrap().clip.screen(at, flip).unwrap();
                     assert!((x - uv[0]).abs() < 1e-5 && (y - uv[1]).abs() < 1e-5);
                 }

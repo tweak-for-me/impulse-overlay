@@ -6,6 +6,7 @@ use camera::Pose;
 use protocol::{MAX_MARKS, Mark, Picture, Shape, Sprite};
 
 use super::*;
+use crate::draw::depth::Spot;
 
 const FRAME: [f32; 2] = [1920., 1080.];
 const COUNTS: [usize; 3] = [100, 500, MAX_MARKS];
@@ -57,6 +58,22 @@ fn only_a_fresh_camera_can_pick_even_when_the_mark_is_still_visible() {
     ours.show(&block, Api::D3D12, FRAME, &mut scene);
     assert_eq!(scene.quads.len(), 1);
     assert!(ours.eye.depth(&world, aspect).is_none());
+}
+
+#[test]
+fn a_depth_that_grows_the_other_way_is_told_by_most_samples() {
+    let aspect = FRAME[0] / FRAME[1];
+    let matrix = Pose { at: [1., 0., 0.], turn: [0.; 3], fov: 90. }.matrix(aspect);
+    let Some(depth) = camera::Depth::of(&matrix, aspect, false) else { panic!("projection") };
+    let far = |eye: &mut Eye, value| {
+        let sample = Spot { size: [1920, 1080], texel: [960, 540] }.sample(value, |_, _| value);
+        (1. / eye.drew(depth, &sample).near(sample.at, value)).round()
+    };
+    // The near plane is 10 away.
+    let mut usual = Eye::default();
+    assert_eq!([0.05, 0.05, 0.95, 0.05].map(|value| far(&mut usual, value)), [200., 200., 11., 200.], "a weapon turns nothing");
+    let mut backwards = Eye::default();
+    assert_eq!([0., 0.95, 0.99, 0.6, 0.95].map(|value| far(&mut backwards, value)), [f32::INFINITY, 200., 1000., 25., 200.]);
 }
 
 #[test]

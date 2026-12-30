@@ -34,6 +34,8 @@ pub struct Mode {
     pub(super) generated: bool,
     /// The camera draws it so, as Unity's does in Direct3D.
     pub upside_down: bool,
+    /// Its matrix tells of a depth that grows the other way than the one it draws.
+    pub(super) backwards: bool,
 }
 
 const fn of(name: &'static str, kind: Kind) -> Mode {
@@ -49,10 +51,11 @@ const fn of(name: &'static str, kind: Kind) -> Mode {
         samples: 1,
         generated: false,
         upside_down: false,
+        backwards: false,
     }
 }
 
-pub const MODES: [Mode; 17] = [
+pub const MODES: [Mode; 18] = [
     of("d3d11", Kind::D3D11),
     Mode { copied: true, ..of("d3d11-copy", Kind::D3D11) },
     Mode { cleared: true, ..of("d3d11-clear", Kind::D3D11) },
@@ -70,6 +73,7 @@ pub const MODES: [Mode; 17] = [
     of("vulkan-passes", Kind::Vulkan),
     Mode { corner: true, ..of("vulkan-corner", Kind::Vulkan) },
     Mode { newer: true, dynamic: true, ..of("vulkan-dynamic", Kind::Vulkan) },
+    Mode { backwards: true, ..of("vulkan-backwards", Kind::Vulkan) },
 ];
 
 impl Mode {
@@ -103,19 +107,25 @@ impl Mode {
 pub(super) struct Walk {
     camera: Box<[f32; 20]>,
     ahead: f32,
+    /// Its near plane.
+    near: f32,
     upside_down: bool,
+    backwards: bool,
     start: Instant,
     time: Duration,
 }
 
 impl Walk {
-    fn new(time: Duration, upside_down: bool) -> Result<Self> {
+    fn new(time: Duration, mode: &Mode) -> Result<Self> {
         let mut camera = Box::new([0.; 20]);
         camera[16..19].copy_from_slice(&POINT);
         super::scene::known(camera.as_ptr());
         writeln!(std::io::stdout(), "{} 0", camera.as_ptr() as u64)?;
         std::io::stdout().flush()?;
-        Ok(Self { camera, ahead: 20., upside_down, start: Instant::now(), time })
+        let &Mode { upside_down, backwards, .. } = mode;
+        // Told the wrong way only what is ten times farther looks wrong.
+        let near = if backwards { 1. } else { 10. };
+        Ok(Self { camera, ahead: 20., near, upside_down, backwards, start: Instant::now(), time })
     }
 
     /// The next frame's, until the time is over.
@@ -127,6 +137,10 @@ impl Walk {
         if self.upside_down {
             matrix.iter_mut().skip(1).step_by(4).for_each(|y| *y = -*y);
         }
+        matrix[14] = self.near;
+        if self.backwards {
+            matrix.as_chunks_mut::<4>().0.iter_mut().for_each(|row| row[2] = row[3] - row[2]);
+        }
         self.camera[..16].copy_from_slice(&matrix);
         std::hint::black_box(&self.camera);
         (self.start.elapsed() < self.time).then_some(&self.camera)
@@ -134,7 +148,7 @@ impl Walk {
 
     /// Of the point.
     pub fn depth(&self) -> f32 {
-        self.camera[14] / self.ahead
+        self.near / self.ahead
     }
 }
 
@@ -157,7 +171,7 @@ fn around(at: [u32; 2]) -> RECT {
 
 pub fn run(time: Duration, mode: &Mode) -> Result<()> {
     let window: HWND = window(FIXED, &title(std::process::id()))?;
-    let walk = Walk::new(time, mode.upside_down)?;
+    let walk = Walk::new(time, mode)?;
     match mode.kind {
         Kind::D3D12 => d3d12::pick::run(window, walk, mode),
         Kind::Vulkan => vulkan::pick::run(window, walk, mode),

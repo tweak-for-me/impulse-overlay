@@ -9,7 +9,7 @@ use camera::{Camera, Clip};
 use protocol::WorldCopy;
 
 use super::asked;
-use crate::process::memory::Reader;
+use crate::{draw::depth::Sample, process::memory::Reader};
 
 pub type Matrix = [f32; 16];
 
@@ -47,6 +47,8 @@ pub struct Eye {
     seen: Option<Instant>,
     /// It looks from the game's own Present: at the frame asked for there, not at the one shown.
     pub asks: bool,
+    /// How many samples more came with a depth that grows the other way than the matrix tells.
+    backwards: i32,
 }
 
 impl Eye {
@@ -62,6 +64,13 @@ impl Eye {
         }
         let raw = self.raw.or_else(|| self.read())?;
         camera::Depth::of(&raw, aspect, world.flip)
+    }
+
+    /// The projection the sample was drawn by: a game that draws with reversed depth may keep only the usual matrix in its memory. A weapon
+    /// drawn right before the camera looks like that too, so the most samples tell.
+    pub fn drew(&mut self, depth: camera::Depth, sample: &Sample) -> camera::Depth {
+        self.backwards += sample.crowds(depth.reversed()).map_or(0, |crowds| if crowds { 1 } else { -1 });
+        if self.backwards > 0 { depth.backwards() } else { depth }
     }
 
     /// Once per frame. Only the display projection may come from a previous frame. `any`: there is something to show by it.
