@@ -88,15 +88,16 @@ pub fn run(way: &str) -> Result<()> {
         let (_second, events) = stand.open()?;
         ended(&events, Err(Error::Busy))?;
     }
-    // Its small window shows frames all the while.
+    // Its small window shows frames all the while. A size comes again when only what the frame can show has changed.
     let mut sizes = Vec::new();
     while sizes.len() < 4 {
         sizes.push(heard(&events, "the game's sizes", |event| match event {
             Event::Frame { size, .. } => Some(*size),
             _ => None,
         })?);
+        sizes.dedup();
     }
-    if sizes.contains(&game::SIDE) || sizes[0] == sizes[1] || sizes[0] != sizes[2] {
+    if sizes.contains(&game::SIDE) || sizes[0] != sizes[2] {
         return Err(format!("the game's sizes: {sizes:?}").into());
     }
     drop(badge);

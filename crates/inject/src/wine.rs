@@ -81,7 +81,12 @@ impl Held {
             if x64 {
                 context.0.ContextFlags = CONTEXT_CONTROL_AMD64 | CONTEXT_FLAGS(ASK);
                 let read = GetThreadContext(*self.0, &mut context.0);
-                (read.map(|()| context.0.ContextFlags.0), context.0.Rip as usize, 32)
+                #[cfg(target_arch = "x86_64")]
+                let at = context.0.Rip as usize;
+                // Only the demo's game is ever built so, and it loads nothing.
+                #[cfg(target_arch = "x86")]
+                let at = context.0.Eip as usize;
+                (read.map(|()| context.0.ContextFlags.0), at, 32)
             } else {
                 x86.ContextFlags = WOW64_CONTEXT_FLAGS(CONTEXT_CONTROL_X86.0 | ASK);
                 let read = Wow64GetThreadContext(*self.0, &mut x86);
