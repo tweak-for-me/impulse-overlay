@@ -2,7 +2,7 @@
 
 The release workflow publishes the section of the tag's version, which must match the one in `Cargo.toml`. What is not released yet waits in `Unreleased` on top.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-31
 
 - A new wire: this DLL goes with `overlay-sdk` 0.2, and refuses an app built with 0.1.
 - `Host::pick` and `Host::picked` give the point of the world under a pixel, out of the game's own depth: Direct3D 11 with MSAA too, Direct3D 12 with either kind of barriers, and Vulkan. Dynamic resolution, generated frames and Unity's upside-down picture are no obstacle, nor is a game that draws with reversed depth but keeps the usual matrix. Needs the game's camera. Nothing waits for the GPU, and nothing of the game's drawing is looked at before the first request.
