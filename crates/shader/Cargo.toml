@@ -11,4 +11,6 @@ workspace = true
 [dependencies]
 naga = { version = "31", features = ["wgsl-in", "spv-out", "hlsl-out"] }
 types.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"] }

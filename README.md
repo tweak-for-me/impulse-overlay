@@ -70,6 +70,15 @@ For a separate window, use `Overlay::over(pid, on_event)` with the same callback
 - `overlay-protocol` - the shared memory layout for the app and DLL.
 - `demo` - tests the overlay in windows that stand in for games.
 
+## Custom marks
+
+Use `overlay_shader::safe::marks(text, host)` in a time and memory limited worker. Only `text` comes from the package.
+The app owns `host`: the vertex and pixel entries, `Numbers`, the box, step limit and lighting. Supply `ink() -> vec3f`
+for the default tint. Optional helpers are `number`, `tracked` and `aimed`. Each author function has a 256-unit expanded
+IR limit. All calls in a pixel share 32 loop credits, charged per eight units, rounded up. The same checked module
+produces shader models 4 and 5 and SPIR-V. Pass its result to `Dll::shader` on entry. Changing numbers needs only
+`World::stand`, not another entry. Do not accept shader bytes from a package.
+
 ## Build and check
 
 Use 64-bit Rust, MSVC and the Windows SDK. These commands run without a desktop.

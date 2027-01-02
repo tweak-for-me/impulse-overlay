@@ -10,7 +10,7 @@ FILETYPE 0x2
         BLOCK "040904B0"
         {
             VALUE "CompanyName", "Tweak For Me"
-            VALUE "FileDescription", "Impulse game overlay"
+            VALUE "FileDescription", "Impulse in-game overlay"
             VALUE "FileVersion", VERSION_TEXT
             VALUE "InternalName", "impulse_overlay"
             VALUE "LegalCopyright", "GPL-3.0"

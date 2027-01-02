@@ -1,7 +1,11 @@
 //! Makes a `Shader` out of the app's WGSL, in its build or as it runs: `marks.wgsl` says what that text is given and gives.
 //! The DLL's own shaders are compiled with it too.
 
-use std::{env, ffi::CStr, fs, path::Path, slice};
+pub mod safe;
+
+#[cfg(windows)]
+use std::slice;
+use std::{env, ffi::CStr, fs, path::Path};
 
 use naga::{
     ResourceBinding,
@@ -10,6 +14,7 @@ use naga::{
     valid::{Capabilities, ModuleInfo, ValidationFlags, Validator},
 };
 use types::{Shader, Shape};
+#[cfg(windows)]
 use windows::{
     Win32::Graphics::Direct3D::{
         Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile},
@@ -22,34 +27,62 @@ pub type Result<T> = std::result::Result<T, String>;
 
 /// How the game's picture takes a colour.
 pub const OUTPUT: &str = include_str!("output.wgsl");
-const MARKS: &str = include_str!("marks.wgsl");
+pub const MARKS: &str = include_str!("marks.wgsl");
 
 /// For a build script: the `Shader` of a WGSL file goes to `OUT_DIR` as `<its name>.shader`, for `Shader::built(include_bytes!(..))`.
+/// Only Windows has the compiler: a build elsewhere takes the file a build there left in `OVERLAY_SHADERS_DIR`.
 pub fn build(path: &str) -> Result<()> {
-    println!("cargo:rerun-if-changed={path}");
+    build_with(path, &[])
+}
+
+/// Append trusted WGSL files to the entry points in `path`.
+pub fn build_with(path: &str, more: &[&str]) -> Result<()> {
+    for file in std::iter::once(&path).chain(more) {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    println!("cargo:rerun-if-env-changed=OVERLAY_SHADERS_DIR");
     let failed = |error| format!("{path}: {error}");
-    let shader = compile(&fs::read_to_string(path).map_err(|error| failed(error.to_string()))?).map_err(failed)?;
-    let out = env::var_os("OUT_DIR").ok_or("this is for a build script")?;
     let name = Path::new(path).with_extension("shader");
-    fs::write(Path::new(&out).join(name.file_name().ok_or("no file")?), shader.bytes()).map_err(|error| failed(error.to_string()))
+    let name = name.file_name().ok_or("no file")?;
+    let bytes = match env::var_os("OVERLAY_SHADERS_DIR") {
+        Some(made) => fs::read(Path::new(&made).join(name)).map_err(|error| failed(error.to_string()))?,
+        None => {
+            let mut text = String::new();
+            for file in std::iter::once(&path).chain(more) {
+                text.push_str(&fs::read_to_string(file).map_err(|error| failed(error.to_string()))?);
+                text.push('\n');
+            }
+            compile(&text).map_err(failed)?.bytes().to_vec()
+        }
+    };
+    let out = env::var_os("OUT_DIR").ok_or("this is for a build script")?;
+    fs::write(Path::new(&out).join(name), bytes).map_err(|error| failed(error.to_string()))
 }
 
 pub fn compile(text: &str) -> Result<Shader> {
     let source = [OUTPUT, MARKS, text].concat();
     let (module, info) = parse(&source)?;
+    check_numbers(&module)?;
+    pack(&translated(&module, &info)?, &words(&module, &info)?, dxbc)
+}
+
+fn check_numbers(module: &naga::Module) -> Result<()> {
     let numbers = module.types.iter().find(|(_, of)| of.name.as_deref() == Some("Numbers"));
     let size = numbers.map_or(0, |(_, of)| of.inner.size(module.to_ctx()) as usize);
     if size > size_of::<[f32; Shape::NUMBERS]>() {
         return Err(format!("Numbers takes {size} bytes, a Shape has {} numbers", Shape::NUMBERS));
     }
-    let text = translated(&module, &info)?;
+    Ok(())
+}
+
+fn pack(text: &str, spirv: &[u8], compile: fn(&str, &CStr, &CStr) -> Result<Vec<u8>>) -> Result<Shader> {
     let [vertex, pixel] = [c"vertex", c"pixel"];
     Ok(Shader::pack([
-        &dxbc(&text, vertex, c"vs_4_0")?,
-        &dxbc(&text, pixel, c"ps_4_0")?,
-        &dxbc(&text, vertex, c"vs_5_0")?,
-        &dxbc(&text, pixel, c"ps_5_0")?,
-        &words(&module, &info)?,
+        &compile(text, vertex, c"vs_4_0")?,
+        &compile(text, pixel, c"ps_4_0")?,
+        &compile(text, vertex, c"vs_5_0")?,
+        &compile(text, pixel, c"ps_5_0")?,
+        spirv,
     ]))
 }
 
@@ -59,7 +92,18 @@ pub fn spirv(source: &str) -> Result<Vec<u8>> {
     words(&module, &info)
 }
 
+#[cfg(not(windows))]
+pub fn dxbc(_: &str, _: &CStr, _: &CStr) -> Result<Vec<u8>> {
+    Err("only Windows compiles a shader for D3D: set OVERLAY_SHADERS_DIR".into())
+}
+
+#[cfg(windows)]
 pub fn dxbc(source: &str, entry: &CStr, target: &CStr) -> Result<Vec<u8>> {
+    compile_d3d(source, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3)
+}
+
+#[cfg(windows)]
+fn compile_d3d(source: &str, entry: &CStr, target: &CStr, flags: u32) -> Result<Vec<u8>> {
     let (mut code, mut errors) = (None, None);
     // SAFETY: the pointers are to live data for the length of the call.
     let result = unsafe {
@@ -71,7 +115,7 @@ pub fn dxbc(source: &str, entry: &CStr, target: &CStr) -> Result<Vec<u8>> {
             None,
             PCSTR(entry.as_ptr().cast()),
             PCSTR(target.as_ptr().cast()),
-            D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            flags,
             0,
             &mut code,
             Some(&mut errors),
